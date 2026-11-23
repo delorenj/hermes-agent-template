@@ -150,6 +150,11 @@ It works at phone width, in light and dark modes, and needs no sign-in to read.
 - The launch pass's plan carries `"dashboard": [ops]`. Every `--apply` re-renders and republishes
   the page, so ticket states and hover cards refresh with no extra model call. A pass with nothing
   to change sends no dashboard ops.
+  - **Board-only exception:** `launch-pass.py --apply PLAN --board-only` never imports this dashboard,
+    renders, publishes, updates its data/cards, runs the repo monitor or writes a roadmap. Nonempty
+    dashboard/roadmap requests are rejected before effects. Board-only mutations currently refuse
+    pending Pilot's conditional-write seam; it is not a delivered recovery path. See
+    [Board-only boundary](launch-board-only.md). Do not replace refusal with normal apply.
 - The ops:
   - `{"op": "upsert", "item": {...}}` adds or replaces an item.
   - `{"op": "check", "id": "...", "evidence": "..."}` marks it done.

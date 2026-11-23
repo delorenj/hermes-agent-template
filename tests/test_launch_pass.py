@@ -538,7 +538,7 @@ def test_apply_archives_plan_and_writes_receipt(repo):
     plan = repo.plan({"writes": [{"op": "comment", "ref": "EARS-2", "text": "x"}], "note": "hello"})
     out = repo.run("--apply")
     assert not plan.exists()
-    assert (repo.role / "runtime" / "launch-pass.applied.json").exists()
+    assert len(list((repo.role / "runtime").glob("launch-pass.*.applied.json"))) == 1
     receipts = list((repo.role / "runtime" / "launch-receipts").glob("*.json"))
     assert len(receipts) == 1
     body = json.loads(receipts[0].read_text())
@@ -633,6 +633,41 @@ def test_apply_stops_when_the_lease_is_lost_mid_pass(repo):
     out = repo.run("--apply")
     assert len(repo.writes()) == 1
     assert "lease lost before write 2" in out.stdout
+
+def test_normal_apply_partial_failure_receipt_is_not_verified(repo):
+    repo.plan({'writes': [{'op': 'comment', 'ref': 'EARS-2', 'text': 'logged first'},
+                          {'op': 'move', 'ref': 'EARS-3', 'lane': 'Todo', 'text': 'cannot move'}]})
+    out = repo.run('--apply', PX_SHIM_FAIL='move')
+    assert out.returncode == 0
+    receipt = json.loads(next((repo.role / 'runtime' / 'launch-receipts').glob('*.json')).read_text())
+    assert receipt['outcome'] == 'partial'
+    assert 'not provider CAS' in receipt['atomicity']
+    assert [e['status'] for e in receipt['results'][:2]] == ['ok', 'error']
+
+
+def test_normal_apply_archive_failure_releases_without_publication(repo):
+    p = repo.plan({'writes': [{'op': 'comment', 'ref': 'EARS-2', 'text': 'once'}]})
+    assert repo.run('--apply').returncode == 0
+    publish_before = (repo.state / 'publish.log').read_bytes()
+    old_writes = repo.writes()
+    repo.plan({'writes': [{'op': 'comment', 'ref': 'EARS-2', 'text': 'once'}]})
+    out = repo.run('--apply')
+    assert out.returncode == 1 and 'FileExistsError' in out.stdout
+    assert p.exists() and not (p.parent / 'wip-driver.lock').exists()
+    assert repo.writes() == old_writes
+    assert (repo.state / 'publish.log').read_bytes() == publish_before
+
+
+def test_normal_apply_does_not_overwrite_a_prior_different_archive(repo):
+    repo.plan({'writes': [] , 'note': 'first'})
+    assert repo.run('--apply').returncode == 0
+    first = next((repo.role / 'runtime').glob('launch-pass.*.applied.json'))
+    original = first.read_bytes()
+    repo.plan({'writes': [], 'note': 'second'})
+    assert repo.run('--apply').returncode == 0
+    assert len(list(first.parent.glob('launch-pass.*.applied.json'))) == 2
+    assert first.read_bytes() == original
+
 
 # ---------------------------------------------------------------------------------- declaration
 

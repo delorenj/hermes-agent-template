@@ -2,8 +2,9 @@
 """board-lease — shared board-driver lease so an interactive session and a Hermes
 agent pass never double-drive one board (formerly momo-wip-lock.py).
 
-It is NOT a WIP limit. It serializes short board selection and transitions
-only, so two drivers never write the board in the same instant. It never gates
+It is NOT a WIP limit. It serializes cooperating drivers' short board selection
+and transitions only. It is advisory: independent human/Krebs/provider writes
+are not serialized and it supplies no provider compare-and-set guarantee. It never gates
 how many tickets are in progress and must never be used to refuse dispatching a
 different ready ticket: a PM runs many workers in parallel, one owner per
 ticket. (Formerly momo-wip-lock.py; the CLI and lease file format are unchanged.)
@@ -114,11 +115,12 @@ def acquire(lockfile: str, owner: str, ttl: int | None, steal: bool) -> int:
 
 
 def refresh(lockfile: str, owner: str) -> int:
-    now = time.time(); g = _guard(lockfile)
+    g = _guard(lockfile)
     try:
+        now = time.time()
         cur = _read(lockfile)
-        if not cur or cur.get("owner") != owner:
-            print(f"NOT OWNER (held by {cur.get('owner') if cur else 'nobody'}) — cannot refresh")
+        if not cur or cur.get("owner") != owner or not _fresh(cur, now):
+            print(f"NOT FRESH OWNER (held by {cur.get('owner') if cur else 'nobody'}) — cannot refresh")
             return 1
         cur["heartbeat_at"] = now
         _write_atomic(lockfile, cur); print("REFRESHED"); return 0

@@ -22,7 +22,26 @@ prompt, the `## Launch mode` section) outranks this file. This file only says wh
 - Never edit code. Never edit `.launch.yaml`; it is the owner's declaration. To change the mode, file
   one ticket proposing it (the charter's exit rule).
 
-## The pass, in 3 to 5 tool calls
+## Publication-prohibited turns
+
+Normal `--apply` below renders and publishes; do not use it when publication is prohibited.
+The explicit isolation grammar is `[--repo REPO] --apply PLAN --board-only` (PLAN required).
+Omit dashboard and roadmap requests. Board-only never imports the dashboard, calls its renderer
+or publisher, writes the roadmap, or runs the repo monitor, even for empty/refused plans.
+**This source currently refuses every board-only mutation:** Pilot does not expose a
+provider-conditional mutation seam. `pilot_guarded_mutation_unavailable` is a dependency,
+not a suggestion to call `px move`, `px release`, labels or a product-local writer instead.
+No recovery is supported yet. Report the refusal and retain the receipt; do not dispatch work.
+
+The reserved recovery schema is `hold`, `clear-hold`, `resume`: each needs reason, evidence,
+expected lane/holds/revision (`updated_at`), and one hold or explicit `remove_holds`. Only
+`lifecycle:needs-input`, `lifecycle:blocked`, `agent:failed` are removable; human/working labels
+are never editable. Future guarded resume must verify Todo with the hold still present and
+clear the exact hold last, preserving triage, unrelated labels and assignments. Remaining
+holds, open blockers, stale evidence, human-held/live-worker/terminal/unreadable/foreign-scope
+targets refuse. See docs/launch-board-only.md for the unresolved Pilot contract and rollout gates.
+
+## The pass, in 3 to 5 tool calls (normal publication-authorized mode only)
 
 1. (Optional) one `px show REF` read for a ticket the brief does not explain enough.
 2. Decide against the charter: the finish line, the cut line, what Todo must hold, which reviewed
@@ -38,7 +57,9 @@ prompt, the `## Launch mode` section) outranks this file. This file only says wh
 4. One `terminal` call: the `--apply` command the brief gives. The driver takes the board-driver
    lease, tags every comment, enforces the allowed ops, the lanes, the write cap and the create cap,
    skips a comment already posted, releases the lease, writes your roadmap and prints a receipt line
-   per write. Its output is your read-back. Do not check the board afterwards.
+   per write. Legacy `ok` means the subprocess exited zero, not a verified transition or atomic
+   recovery. Its receipt says `legacy-unverified`, `partial` or `uncertain`; do not claim board
+   success from a process exit alone. Never blindly replay an uncertain or partially consumed plan.
 5. If the driver says `LEASE HELD`, nothing was written and the plan is kept: run the same `--apply`
    once more, then stop and say so.
 

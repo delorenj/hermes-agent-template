@@ -15,6 +15,9 @@ is `launch` -> `live`; `steady` is for projects that are neither.
                                    roadmap, the plan schema and the launch dashboard section
   launch-pass.py --apply [PLAN]    apply the agent's plan (default runtime/launch-pass.json) under the
                                    board-driver lease, with a write cap and a receipt
+  launch-pass.py --apply PLAN --board-only
+                                   isolated board path: no dashboard import/render/publish or roadmap.
+                                   Board mutations currently REFUSE: Pilot conditional-write seam missing.
   launch-pass.py --check           parse and print the declaration as JSON (debugging; exit 1 if broken)
 
 Declaration (`.launch.yaml`, no status inside):
@@ -46,9 +49,14 @@ stdlib only, python3. The script lives in <repo>/agents/hermes/<role>/.scripts/ 
 walking up to `.project.json` (or `.git`); LAUNCH_REPO or --repo override. px runs with cwd = repo.
 Env: LAUNCH_PASS_DATE (YYYY-MM-DD, tests), LAUNCH_PASS_MAX (write cap, default 12),
 LAUNCH_LEASE_WAIT (seconds to wait for a held lease, default 45).
+Exception boundary: `--apply PLAN --board-only` never loads the dashboard, even for an
+empty/refused plan. It rejects dashboard/roadmap requests before effects. Constrained hold,
+clear-hold and resume requests are validated but MUST refuse until Pilot owns a conditional
+mutation seam. Ordinary apply remains legacy GET/PATCH, not a verified recovery protocol.
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import html
 import json
@@ -57,6 +65,7 @@ import re
 import subprocess
 import sys
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -77,6 +86,9 @@ DEFAULT_PLAN = RT / "launch-pass.json"
 RECEIPTS = RT / "launch-receipts"
 OPEN = {"backlog", "unstarted", "started"}
 ALLOWED_OPS = ("comment", "create", "move", "close", "cancel", "rank", "link")
+RECOVERY_OPS = ("hold", "clear-hold", "resume")
+MUTABLE_HOLDS = ("lifecycle:needs-input", "lifecycle:blocked", "agent:failed")
+HOLD_LABELS = (*MUTABLE_HOLDS, "lifecycle:human")
 LANES = ("Backlog", "Todo")
 PRIORITIES = ("urgent", "high", "medium", "low", "none")
 REF = re.compile(r"^([A-Z][A-Z0-9]*)-(\d+)$")
@@ -123,8 +135,9 @@ def et_date(value: str) -> str:
 
 # ---------------------------------------------------------------------- repo + declaration
 
-def find_repo() -> Path:
-    for override in (os.environ.get("LAUNCH_REPO"), _flag("--repo")):
+def find_repo(repo_arg: str | None = None) -> Path:
+    # Dashboard imports this helper without a parsed argument; preserve that caller.
+    for override in (repo_arg if repo_arg is not None else _flag("--repo"), os.environ.get("LAUNCH_REPO")):
         if override:
             return Path(override).resolve()
     for d in [ROLE_DIR, *ROLE_DIR.parents]:
@@ -137,6 +150,7 @@ def find_repo() -> Path:
 
 
 def _flag(name: str) -> str | None:
+    """Compatibility helper used by launch-dashboard.py, not the writer parser."""
     if name in sys.argv:
         i = sys.argv.index(name)
         if i + 1 < len(sys.argv):
@@ -307,7 +321,10 @@ def px_run(repo: Path, *args: str, timeout: int = 120):
 
 def px_json(repo: Path, *args: str) -> dict:
     r = px_run(repo, *args, "--json", timeout=60)
-    return json.loads(r.stdout)
+    result = json.loads(r.stdout)
+    if r.returncode or not isinstance(result, dict) or result.get("ok") is False:
+        raise ValueError("Pilot read refused")
+    return result
 
 
 def px_write(repo: Path, *args: str) -> tuple[bool, str]:
@@ -638,11 +655,235 @@ def label_ok(label: str) -> bool:
     return ":" not in label or label.startswith(OPEN_AXES)
 
 
-def lease(cmd: str, lock: Path, owner: str, ttl: int = 300) -> bool:
+def lease(cmd: str, lock: Path, owner: str, ttl: int | None = None) -> bool:
     argv = [sys.executable, str(LEASE_SCRIPT), cmd, str(lock), owner]
-    if cmd == "acquire":
+    if cmd == "acquire" and ttl is not None:
         argv += ["--ttl", str(ttl)]
-    return subprocess.run(argv, capture_output=True, text=True).returncode == 0
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=30).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def lease_owner(repo: Path) -> str:
+    return os.environ.get("HERMES_BOARD_LEASE_OWNER") or f"hermes:{agent_id(repo)}:launch-pass:{uuid.uuid4().hex}"
+
+
+def lease_path() -> Path:
+    return Path(os.environ.get("HERMES_BOARD_LEASE_PATH") or RT / "wip-driver.lock")
+
+
+def renew_lease(lock: Path, owner: str) -> bool:
+    # refresh alone resurrects an expired board-lease: first require a fresh holding.
+    return lease("held", lock, owner) and lease("refresh", lock, owner) and lease("held", lock, owner)
+
+
+def archive_plan(path: Path, expected_digest: str) -> Path:
+    if ".applied" in path.stem:
+        raise ValueError("archived plans cannot be replayed; reconcile current evidence into a new plan")
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    if digest != expected_digest:
+        raise ValueError("plan changed since validation; retained without applying")
+    archive = path.with_name(f"{path.stem}.{digest}.applied.json")
+    # Content-addressed, exclusive, no-clobber checkpoint. A new plan can use the
+    # default filename again; identical consumed input needs explicit reconciliation.
+    os.link(path, archive)
+    path.unlink()
+    return archive
+
+
+def source_version() -> dict:
+    return {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in (Path(__file__), LEASE_SCRIPT, PROMPT) if p.is_file()}
+
+
+def write_receipt(repo: Path, owner: str, plan: dict, entries: list[dict], **extra) -> Path:
+    stamp = f"{now():%Y%m%dT%H%M%S.%fZ}-{uuid.uuid4().hex}"
+    RECEIPTS.mkdir(parents=True, exist_ok=True)
+    path = RECEIPTS / f"{stamp}.json"
+    body = {"schema": "launch-receipt/2", "stamp": stamp, "date": today(), "repo": str(repo),
+            "actor": agent_id(repo), "owner": owner, "source": source_version(), "cap": write_cap(),
+            "note": str(plan.get("note") or "")[:300], "plan": plan, "results": entries, **extra}
+    with path.open("x") as f:
+        f.write(json.dumps(body, indent=2) + "\n")
+    for entry in entries:
+        print(f"{entry['op']} {entry.get('ref', '')}: {entry['status']}: {entry['detail']}".replace(" : ", ": "))
+    print(f"receipt: {path}")
+    return path
+
+
+class PilotGuardedAdapter:
+    """No conditional Pilot CLI exists at this source pin. Never fall back to GET/PATCH.
+
+    This Adapter deliberately has no configurable command or fixture enable switch.
+    A future owner-reviewed implementation must supply provider-enforced preconditions,
+    constituent readback and uncertain-write reconciliation before enabling recovery.
+    """
+
+    @staticmethod
+    def refusal() -> str:
+        return ("pilot_guarded_mutation_unavailable: Pilot must provide a conditional mutation seam; "
+                "fresh GET + advisory lease is not provider CAS. No board mutation attempted")
+
+
+def recovery_shape(w: dict) -> str:
+    if set(w) - {"op", "ref", "reason", "evidence", "expected", "hold", "remove_holds"}:
+        return "unknown recovery field"
+    for key in ("reason", "evidence"):
+        if not isinstance(w.get(key), str) or not w[key].strip():
+            return f"recovery requires nonempty {key}"
+    exp = w.get("expected")
+    if not isinstance(exp, dict) or set(exp) != {"lane", "holds", "revision"}:
+        return "expected requires exactly lane, holds, revision (updated_at)"
+    if exp["lane"] not in ("Backlog", "Todo", "In Progress") or not isinstance(exp["revision"], str) or not exp["revision"].strip():
+        return "expected lane/revision invalid"
+    holds = exp["holds"]
+    if (not isinstance(holds, list) or not all(isinstance(h, str) and h in HOLD_LABELS for h in holds)
+            or len(set(holds)) != len(holds)):
+        return "expected holds must enumerate distinct known holds"
+    if w["op"] == "hold":
+        if w.get("hold") not in MUTABLE_HOLDS or "remove_holds" in w:
+            return "hold requires one permitted hold; no implicit removal"
+    else:
+        removed = w.get("remove_holds")
+        if (not isinstance(removed, list) or not removed or "hold" in w
+                or not all(isinstance(h, str) and h in MUTABLE_HOLDS for h in removed)
+                or len(set(removed)) != len(removed)):
+            return "remove_holds must explicitly enumerate distinct removable holds"
+    return ""
+
+
+def board_precondition(repo: Path, ref: str) -> dict:
+    t = px_json(repo, "task", "get", ref).get("ticket")
+    if not isinstance(t, dict):
+        raise ValueError(f"{ref}: ticket unreadable")
+    labels = t.get("label_names")
+    if (not isinstance(labels, list) or not all(isinstance(x, str) for x in labels)
+            or not isinstance(t.get("assignees"), list) or not t.get("updated_at")
+            or t.get("state_group") not in OPEN | {"completed", "cancelled"}):
+        raise ValueError(f"{ref}: incomplete ticket preconditions")
+    if HUMAN_LABEL in labels:
+        raise ValueError(f"{ref}: lifecycle:human is owner-held")
+    if "agent:working" in labels:
+        raise ValueError(f"{ref}: live worker (agent:working)")
+    if t["state_group"] in ("completed", "cancelled"):
+        raise ValueError(f"{ref}: terminal ticket")
+    if t.get("archived_at"):
+        raise ValueError(f"{ref}: archived ticket")
+    return {"lane": t.get("state_name"), "holds": sorted(h for h in labels if h in HOLD_LABELS),
+            "revision": t["updated_at"], "labels": labels, "assignees": t["assignees"]}
+
+
+def validate_board_request(repo: Path, decl: dict, w: dict, observed: dict) -> str:
+    op = w.get("op")
+    if op not in (*ALLOWED_OPS, *RECOVERY_OPS):
+        return "op not allowed for the launch pass"
+    bad = malformed(w)
+    if bad:
+        return bad
+    if op in RECOVERY_OPS:
+        bad = recovery_shape(w)
+        if bad:
+            return bad
+    ident = (project(repo).get("ticket_provider") or {}).get("identifier")
+    if not isinstance(ident, str) or not ident:
+        return "board identifier unreadable"
+    # Listings prove owned scope membership; px reads by ref alone are cross-scope.
+    _, where, _ = ref_dirs(repo, decl)
+    refs = [w.get(k) for k in ("ref", "other", "parent") if w.get(k)]
+    if op != "create" and not w.get("ref"):
+        return "bad ref"
+    for ref in refs:
+        m = REF.fullmatch(ref) if isinstance(ref, str) else None
+        if not m or m.group(1) != ident or ref not in where:
+            return f"{ref}: foreign board/scope or unreadable membership"
+        observed[ref] = board_precondition(where[ref], ref)
+    if op in RECOVERY_OPS:
+        t = observed[w["ref"]]
+        exp = w["expected"]
+        if any(t[k] != (sorted(exp[k]) if k == "holds" else exp[k]) for k in ("lane", "holds", "revision")):
+            return "stale expected lane/holds/revision"
+        if op != "hold":
+            if not set(w["remove_holds"]).issubset(t["holds"]):
+                return "requested removable hold is not present"
+            if op == "clear-hold" and t["lane"] != "Backlog" and not (set(t["holds"]) - set(w["remove_holds"])):
+                return "clear-hold would expose ready/started work; use guarded resume"
+        if op == "resume":
+            if set(t["holds"]) - set(w["remove_holds"]):
+                return "remaining holds refuse resume"
+            # A relation read is required even when no blocker is expected. Unknown is not clear.
+            relations = px_json(where[w["ref"]], "link", "list", w["ref"]).get("relations")
+            if not isinstance(relations, list):
+                return "relations unreadable"
+            observed["relations"] = relations
+            if relations:
+                return "relations require owner-verified blocker resolution; resume refused"
+    return ""
+
+
+def apply_board_only(repo: Path, decl: dict, plan_path: Path, plan: dict, plan_digest: str) -> int:
+    # Validate incompatible fields before even acquiring a lease or archiving the plan.
+    if (set(plan) - {"writes", "note", "dashboard", "roadmap"}
+            or ("dashboard" in plan and plan["dashboard"] not in (None, []))
+            or ("roadmap" in plan and plan["roadmap"] not in (None, ""))):
+        print("PLAN REFUSED: board-only forbids dashboard/roadmap requests and unknown fields. Nothing written.")
+        return 2
+    owner, lock = lease_owner(repo), lease_path()
+    entries = []
+    acquired = False
+    release_ok = None
+    outcome = "skipped"
+    exit_code = 4
+    archive = None
+    try:
+        if plan.get("writes"):
+            if not LEASE_SCRIPT.is_file():
+                raise ValueError("lease script missing")
+            lock.parent.mkdir(parents=True, exist_ok=True)
+            inherited = bool(os.environ.get("HERMES_BOARD_LEASE_OWNER"))
+            if inherited:
+                if not lease("held", lock, owner):
+                    raise ValueError("inherited exact owner does not hold a fresh lease")
+            elif not take_lease(lock, owner):
+                exit_code = 3
+                raise ValueError("LEASE HELD: plan kept; nothing written")
+            acquired = True
+        archive = archive_plan(plan_path, plan_digest)
+        for i, w in enumerate(plan.get("writes", []), 1):
+            entry = {"i": i, "op": w.get("op") if isinstance(w, dict) else None,
+                     "ref": w.get("ref", "") if isinstance(w, dict) else "", "status": "refused",
+                     "observed": {}, "mutation_attempted": False, "detail": "not attempted"}
+            entries.append(entry)
+            if i > write_cap():
+                entry.update(status="skipped", detail="write cap")
+                continue
+            if not renew_lease(lock, owner):
+                raise ValueError(f"lease lost/expired before write {i}; no mutation attempted")
+            try:
+                reason = (validate_board_request(repo, decl, w, entry["observed"]) if isinstance(w, dict)
+                          else "write is not an object")
+                if not renew_lease(lock, owner):
+                    raise ValueError("lease lost/expired during precondition reads")
+                entry["detail"] = reason or PilotGuardedAdapter.refusal()
+            except Exception as exc:
+                entry["detail"] = f"precondition refused: {type(exc).__name__}: {exc}"
+        outcome = "refused" if entries else "skipped"
+    except Exception as exc:
+        entries.append({"op": "apply", "status": "refused", "detail": f"{type(exc).__name__}: {exc}",
+                        "mutation_attempted": False})
+        outcome = "refused"
+    finally:
+        if acquired:
+            release_ok = lease("release", lock, owner)
+    try:
+        write_receipt(repo, owner, plan, entries, board_only=True, outcome=outcome,
+                      lease_path=str(lock), lease_released=release_ok, plan_sha256=plan_digest,
+                      archive=str(archive) if archive else None,
+                      atomicity="unavailable: no provider conditional mutation; all board writes refused")
+    except Exception as exc:
+        print(f"RECEIPT FAILED: {type(exc).__name__}: {exc}; no board mutation attempted", file=sys.stderr)
+        return 1
+    return exit_code if outcome == "refused" else 0
 
 
 def take_lease(lock: Path, owner: str) -> bool:
@@ -652,14 +893,16 @@ def take_lease(lock: Path, owner: str) -> bool:
         wait = 45.0
     deadline = time.monotonic() + wait
     while True:
-        if lease("acquire", lock, owner):
+        ttl_text = os.environ.get("HERMES_BOARD_LEASE_TTL")
+        ttl = int(ttl_text) if ttl_text else None
+        if lease("acquire", lock, owner, ttl=ttl):
             return True
         if time.monotonic() >= deadline:
             return False
         time.sleep(min(5.0, max(0.0, deadline - time.monotonic())))
 
 
-def apply(repo: Path, plan_arg: str | None) -> int:
+def apply(repo: Path, plan_arg: str | None, board_only: bool = False) -> int:
     decl = load_declaration(repo)
     if not decl["active"]:
         print(f"launch-mode: {decl['mode']}: apply refused, nothing written.")
@@ -670,29 +913,28 @@ def apply(repo: Path, plan_arg: str | None) -> int:
         return 2
     plan_path = Path(plan_arg) if plan_arg else DEFAULT_PLAN
     try:
-        plan = json.loads(plan_path.read_text())
+        plan_bytes = plan_path.read_bytes()
+        plan_digest = hashlib.sha256(plan_bytes).hexdigest()
+        plan = json.loads(plan_bytes)
         if not isinstance(plan, dict) or not isinstance(plan.get("writes", []), list):
             raise ValueError("plan must be an object with a `writes` list")
     except Exception as e:
         print(f"PLAN UNREADABLE: {e}. Nothing written.")
         return 1
     writes = plan.get("writes") or []
+    if board_only:
+        return apply_board_only(repo, decl, plan_path, plan, plan_digest)
+    if any(isinstance(w, dict) and w.get("op") in RECOVERY_OPS for w in writes):
+        print("PLAN REFUSED: recovery requires --apply PLAN --board-only; " + PilotGuardedAdapter.refusal())
+        return 4
     ident = (proj.get("ticket_provider") or {}).get("identifier") or ""
-    owner = os.environ.get("HERMES_BOARD_LEASE_OWNER") or f"hermes:{agent_id(repo)}:launch-pass"
-    lock = RT / "wip-driver.lock"
-    if writes and not take_lease(lock, owner):
-        print(f"LEASE HELD by someone else: nothing written ({len(writes)} planned). Plan kept at {plan_path}; run --apply again later.")
-        return 3
-
-    archive = plan_path.with_suffix(".applied.json")
-    plan_path.replace(archive)  # never applied twice; the next pass's write_file sees a new file
+    owner, lock = lease_owner(repo), lease_path()
     cap = write_cap()
     entries: list[dict] = []
     if len(writes) > cap:
         entries.append({"op": "cap", "status": "skip", "detail": f"{len(writes)} writes planned, applying the first {cap}"})
         writes = writes[:cap]
 
-    tickets: dict[str, dict | None] = {}
     children = scope_dirs(repo, decl)
     try:
         where = ref_dirs(repo, decl)[1] if children else {}
@@ -704,12 +946,15 @@ def apply(repo: Path, plan_arg: str | None) -> int:
         return where.get(ref, repo)
 
     def get(ref: str) -> dict | None:
-        if ref not in tickets:
-            try:
-                tickets[ref] = fetch_ticket(repo, ref)
-            except Exception:
-                tickets[ref] = None
-        return tickets[ref]
+        try:
+            return fetch_ticket(repo, ref)
+        except Exception:
+            return None
+
+    def write(directory: Path, *args: str) -> tuple[bool, str]:
+        if not renew_lease(lock, owner):
+            raise RuntimeError("lease lost/expired before constituent mutation")
+        return px_write(directory, *args)
 
     def tagged(text: str) -> str:
         text = (text or "").strip()[:1500]
@@ -730,6 +975,8 @@ def apply(repo: Path, plan_arg: str | None) -> int:
         if not isinstance(w, dict):
             return record(i, {}, "skip", "write is not an object")
         op = w.get("op")
+        if op in RECOVERY_OPS:
+            return record(i, w, "refused", "recovery requires --board-only; " + PilotGuardedAdapter.refusal())
         if op not in ALLOWED_OPS:
             return record(i, w, "skip", "op not allowed for the launch pass")
         bad = malformed(w)
@@ -773,7 +1020,7 @@ def apply(repo: Path, plan_arg: str | None) -> int:
                 for c in t["comments"]
             ):
                 return record(i, w, "skip", "one readout per day on the epic")
-            ok, msg = px_write(at(ref), "comment", ref, "-m", body)
+            ok, msg = write(at(ref), "comment", ref, "-m", body)
             return record(i, w, ("degraded" if op == "rank" and ok else "ok" if ok else "error"),
                           (f"px has no rank verb; posted as a comment: {msg}" if op == "rank" and ok else msg))
         if op in ("move", "close", "cancel"):
@@ -792,8 +1039,7 @@ def apply(repo: Path, plan_arg: str | None) -> int:
             if t["working"]:
                 return record(i, w, "skip", "a live worker holds it (agent:working)")
             verb = ("move", ref, w["lane"], "-m", text) if op == "move" else (op, ref, "-m", text)
-            ok, msg = px_write(at(ref), *verb)
-            tickets.pop(ref, None)
+            ok, msg = write(at(ref), *verb)
             return record(i, w, "ok" if ok else "error", msg)
         if op == "link":
             other = w.get("other") or ""
@@ -805,9 +1051,9 @@ def apply(repo: Path, plan_arg: str | None) -> int:
                 if w.get("blocks"):
                     return record(i, w, "skip", f"{epic} is the launch epic: it joins members, it never blocks")
                 member = other if ref == epic else ref
-                ok, msg = px_write(repo, "epic", "add", epic, member)
+                ok, msg = write(repo, "epic", "add", epic, member)
                 return record(i, w, "ok" if ok else "error", msg)
-            ok, msg = px_write(at(ref), "link", "add", ref, other, *(["--blocks"] if w.get("blocks") is True else []))
+            ok, msg = write(at(ref), "link", "add", ref, other, *(["--blocks"] if w.get("blocks") is True else []))
             return record(i, w, "ok" if ok else "error", msg)
         # create. px parses its argv with node's strict parseArgs: a positional or a `-d` value that starts
         # with `-` (a markdown bullet) is a parse error, so the title loses leading dashes and every free-text
@@ -841,7 +1087,7 @@ def apply(repo: Path, plan_arg: str | None) -> int:
         if scope and scope not in children:
             return record(i, {**w, "ref": title[:60]}, "skip", f"scope {scope!r} is not one of the declared child scopes {sorted(children)}")
         creates += 1
-        ok, msg = px_write(children.get(scope, repo), *args)
+        ok, msg = write(children.get(scope, repo), *args)
         dropped = [l for l in wanted if l and l not in labels]
         record(i, {**w, "ref": title[:60]}, "ok" if ok else "error",
                msg + (f" (labels dropped, not bare words or an open axis: {', '.join(dropped)})" if dropped else ""))
@@ -850,23 +1096,42 @@ def apply(repo: Path, plan_arg: str | None) -> int:
             m = re.search(rf"\b({board_re}-\d+)\b", msg)
             if not m:
                 return record(i, {"op": "epic", "ref": title[:60]}, "error", f"created, but no ref in px output to join {epic}")
-            ok, msg = px_write(repo, "epic", "add", epic, m.group(1))
+            ok, msg = write(repo, "epic", "add", epic, m.group(1))
             record(i, {"op": "epic", "ref": m.group(1)}, "ok" if ok else "error", msg)
 
+    acquired = False
+    archive_failed = False
     try:
+        if writes:
+            lock.parent.mkdir(parents=True, exist_ok=True)
+            if os.environ.get("HERMES_BOARD_LEASE_OWNER"):
+                if not lease("held", lock, owner):
+                    print("LEASE HELD: inherited exact owner has no fresh lease; nothing written")
+                    return 3
+            elif not take_lease(lock, owner):
+                print("LEASE HELD: nothing written; plan kept")
+                return 3
+            acquired = True
+        archive_plan(plan_path, plan_digest)
         for i, w in enumerate(writes, 1):
-            # Keep the lease fresh across a long apply, and stop the moment another driver owns the board.
-            if i > 1 and not lease("refresh", lock, owner):
+            # Legacy mode remains non-atomic; refresh before every constituent subprocess too.
+            if not renew_lease(lock, owner):
                 entries.append({"op": "lease", "status": "error",
                                 "detail": f"lease lost before write {i}: stopped, {len(writes) - i + 1} write(s) not applied"})
                 break
             try:
                 one(i, w)
-            except Exception as e:  # one malformed or surprising write never aborts the pass or its receipt
+            except Exception as e:
                 record(i, w if isinstance(w, dict) else {}, "error", f"{type(e).__name__}: {e}"[:240])
+    except Exception as e:
+        archive_failed = True
+        entries.append({"op": "archive", "status": "refused", "detail": f"{type(e).__name__}: {e}; nothing applied"})
     finally:
-        if writes:
+        if acquired:
             lease("release", lock, owner)
+    if archive_failed:
+        write_receipt(repo, owner, plan, entries, board_only=False, outcome="refused")
+        return 1
 
     roadmap = plan.get("roadmap")
     if roadmap not in (None, "") and not isinstance(roadmap, str):
@@ -892,16 +1157,11 @@ def apply(repo: Path, plan_arg: str | None) -> int:
     except Exception as e:  # never fatal to the board writes above
         entries.append({"op": "dashboard", "ref": "apply", "status": "error", "detail": f"{type(e).__name__}: {e}"[:240]})
 
-    stamp = f"{now():%Y%m%dT%H%M%SZ}"
-    RECEIPTS.mkdir(parents=True, exist_ok=True)
-    receipt = RECEIPTS / f"{stamp}.json"
-    receipt.write_text(json.dumps({"stamp": stamp, "date": today(), "repo": str(repo), "owner": owner, "cap": cap,
-                                   "note": str(plan.get("note") or "")[:300], "plan": plan, "results": entries}, indent=2) + "\n")
-    for e in entries:
-        print(f"{e['op']} {e.get('ref', '')}: {e['status']}: {e['detail']}".replace(" : ", ": "))
-    if plan.get("note"):
-        print(f"note: {str(plan['note'])[:300]}")
-    print(f"receipt: {receipt}")
+    statuses = {e["status"] for e in entries}
+    outcome = ("partial" if statuses & {"ok", "degraded"} and statuses & {"error", "refused"}
+               else "uncertain" if "error" in statuses else "legacy-unverified")
+    write_receipt(repo, owner, plan, entries, board_only=False, outcome=outcome,
+                  atomicity="legacy GET/PATCH: not provider CAS; ok means subprocess exit only")
     return 0
 
 
@@ -913,20 +1173,34 @@ def check(repo: Path) -> int:
 
 
 def main(argv: list[str]) -> int:
-    cmds = [a for a in argv[1:] if a in ("--monitor", "--brief", "--apply", "--check")]
-    if len(cmds) != 1:
-        print(__doc__)
-        return 2
-    repo = find_repo()
-    cmd = cmds[0]
+    # Parse the whole grammar before repo discovery, reads, hooks or any subprocess.
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    args = argv[1:]
+    repo_arg = None
+    if args and args[0] == "--repo":
+        if len(args) < 3 or args[1].startswith("-"):
+            parser.error("--repo REPO must precede a mode")
+        repo_arg, args = args[1], args[2:]
+    if not args or args[0] not in ("--monitor", "--brief", "--apply", "--check"):
+        parser.error("one mode required: --monitor, --brief, --apply, --check")
+    cmd, rest = args[0], args[1:]
+    board_only = False
+    plan_arg = None
+    if cmd == "--apply":
+        if rest and not rest[0].startswith("-"):
+            plan_arg, rest = rest[0], rest[1:]
+        if rest == ["--board-only"] and plan_arg:
+            board_only, rest = True, []
+    if rest:
+        parser.error("unknown/misplaced argument(s); use [--repo REPO] --apply [PLAN] [--board-only]; board-only requires explicit PLAN")
+    repo = find_repo(repo_arg)
     if cmd == "--monitor":
         return monitor(repo)
     if cmd == "--brief":
         return brief(repo)
     if cmd == "--check":
         return check(repo)
-    rest = [a for i, a in enumerate(argv[1:], 1) if a not in ("--apply", "--repo") and argv[i - 1] != "--repo"]
-    return apply(repo, rest[0] if rest else None)
+    return apply(repo, plan_arg, board_only=board_only)
 
 
 if __name__ == "__main__":
