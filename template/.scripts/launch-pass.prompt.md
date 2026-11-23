@@ -51,7 +51,9 @@ targets refuse. See docs/launch-board-only.md for the unresolved Pilot contract 
    evidence) with ops in the plan's `dashboard` list. Check a step only after you read its `done_when`.
    The page and its data are public: never put tester names, emails or other personal data in an item.
 3. One `write_file`: `path` is the plan path the brief gives, `content` is the plan as one JSON string
-   (not an object; both fields are required). The plan never exists when a pass starts; do not read it.
+   (not an object; both fields are required). Overwrite it with this pass's new reviewed decisions;
+   do not replay retained input. The driver keeps the submitted file and a separate digest-verified
+   checkpoint; an identical archived plan refuses replay.
    Dashboard ops ride in the same plan as `"dashboard": [...]`: no extra tool call. Leave the key out when
    nothing changed; every apply re-renders and republishes the page anyway.
 4. One `terminal` call: the `--apply` command the brief gives. The driver takes the board-driver

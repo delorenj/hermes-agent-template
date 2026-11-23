@@ -95,19 +95,37 @@ honestly pass today. No source PASS is deployed readiness.
 
 ## Local retention
 
-Fallback lease owners are unique per execution. An inherited exact owner/path is
-honored only while fresh, without reacquiring or shortening its TTL. Refresh checks
-freshness under the lease's local flock; expired ownership is never resurrected.
-Every constituent legacy Pilot subprocess checks/refreshes the lease. The lease still
-coordinates only cooperating drivers, not human/Krebs/provider writers.
+Fallback lease owners are unique per execution. Lease paths must be the canonical
+same desk's `runtime/wip-driver.lock`; an inherited exact owner may instead name a
+same-runtime `*.lock` (not `launch-dashboard.lock`) containing a valid, fresh board
+lease. External, cross-role, output, symlink, hardlink/inode and flock aliases refuse
+**before local effects**, including for empty plans. Fresh ownership is checked without
+reacquiring or shortening its TTL. Refresh checks freshness under the lease's local
+flock; expired ownership is never resurrected. Every constituent legacy Pilot subprocess
+checks/refreshes the lease. The lease still coordinates only cooperating drivers, not
+human/Krebs/provider writers.
 
-The plan archive is `<stem>.<sha256>.applied.json`, created exclusively, never replaced.
-An identical consumed plan or archived filename refuses replay. Changed input can use
-the default plan filename again. Archive failures release the acquired lease; receipt
+Plans are regular, single-link JSON inputs with real directory ancestors. In the desk's
+runtime use `launch-pass.json`, `plan.json`, `*-plan.json` or `*.plan.json`; arbitrary
+runtime outputs are not inputs. A user-selected reviewed JSON file outside repositories
+and desks is also accepted. Repository product/source files, other desks, identities,
+configuration, dashboard/roadmap/runtime outputs and aliases are refused before effects.
+This is a location contract, not an assertion that arbitrary JSON content is safe to consume.
+
+The plan archive is `<stem>.<sha256>.applied.json`, created exclusively from the captured
+validated bytes, digest-verified and made read-only; it never hardlinks the mutable input.
+**The submitted input is retained**, even on success, because portable compare-and-unlink
+cannot safely delete it in the presence of pathname replacement. Identity/content changes
+before or at archival refuse the apply and retain both the input and any captured checkpoint.
+An identical checkpoint or archived filename refuses replay; changed reviewed content may
+reuse the default plan filename. Archive failures release the acquired lease; receipt
 filenames use timestamp plus execution entropy and exclusive creation. Receipts record
 actor, exact owner/path, source-file SHA256s, submitted evidence/expected preconditions,
-fresh observations, no-mutation disposition and release result. Reconcile current
-provider evidence into a **new reviewed plan** instead of deleting a checkpoint to retry.
+fresh observations, no-mutation disposition and release result. The archive is independent
+of later writes through input aliases/descriptors, not immutable against its filesystem owner.
+Reconcile current provider evidence into a **new reviewed plan** instead of deleting a
+checkpoint to retry. Ordinary apply shares the retention helper; it also honors a human hold
+on its final read, but this does not close its pre-existing provider commit-point race.
 
 ## Unapplied consumer rollout plan
 

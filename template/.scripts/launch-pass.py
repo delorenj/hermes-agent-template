@@ -62,6 +62,7 @@ import html
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -673,22 +674,122 @@ def lease_path() -> Path:
     return Path(os.environ.get("HERMES_BOARD_LEASE_PATH") or RT / "wip-driver.lock")
 
 
+def checked_path(path: Path) -> Path:
+    """Canonical spelling without following links; missing output leaves are allowed."""
+    path = path.absolute()
+    for part in [*reversed(path.parents), path]:
+        try:
+            info = part.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode):
+            raise ValueError(f"path aliases (symlinks) are forbidden: {part}")
+        if part != path and not stat.S_ISDIR(info.st_mode):
+            raise ValueError(f"non-directory path ancestor: {part}")
+        if part == path and not stat.S_ISDIR(info.st_mode):
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError(f"path must be a regular file without hardlink/inode aliases: {part}")
+    return Path(os.path.abspath(path))
+
+
+def apply_paths(repo: Path, path: Path) -> tuple[Path, Path]:
+    """Only the desk's runtime owns lease/output locations, never an env-selected victim.
+
+    An explicit input may also be an external reviewed JSON file, but no other desk,
+    repository source/product file, or reserved runtime/config/identity output is a plan.
+    Reject multi-linked inputs instead of trying to enumerate their inode aliases.
+    """
+    runtime = checked_path(RT)
+    checked_path(RECEIPTS)
+    path, lock = checked_path(path), checked_path(lease_path())
+    if ".applied" in path.stem:
+        raise ValueError("archived plans cannot be replayed; reconcile current evidence into a new plan")
+    reserved = {"runtime-state.json", "launch-dashboard.json", "launch-dashboard-cards.json",
+                "identity.json", "config.json", "role.json", "package.json", "package-lock.json"}
+    external = not path.is_relative_to(repo.resolve()) and not path.is_relative_to(ROLE_DIR)
+    other_context = any((parent / marker).exists() for parent in path.parents
+                        for marker in ("role.yaml", ".project.json", ".git", "pyproject.toml", "package.json"))
+    own_plan = (path.parent == runtime and (path.name in ("launch-pass.json", "plan.json")
+                or path.name.endswith(("-plan.json", ".plan.json"))))
+    if (path.suffix != ".json" or path.name in reserved or path.name.startswith(".")
+            or not (own_plan or (external and not other_context
+                                 and path.parent.name not in ("runtime", "profiles", ".scripts")))):
+        raise ValueError(f"protected source/product/runtime/other-desk path is not a plan: {path}")
+    inherited = bool(os.environ.get("HERMES_BOARD_LEASE_OWNER"))
+    if (lock.parent != runtime or lock.name == "launch-dashboard.lock"
+            or not re.fullmatch(r"[A-Za-z0-9_-]+\.lock", lock.name)
+            or (not inherited and lock.name != "wip-driver.lock")):
+        raise ValueError("lease path must be this desk's runtime/wip-driver.lock; "
+                         "inherited exact owners may use an existing runtime/*.lock lease")
+    checked_path(Path(str(lock) + ".flock"))
+    if lock == path:
+        raise ValueError("plan and lease paths must be distinct")
+    if lock.exists():
+        data = json.loads(lock.read_bytes())
+        if (not isinstance(data, dict) or not isinstance(data.get("owner"), str) or not data["owner"]
+                or any(isinstance(data.get(k), bool) or not isinstance(data.get(k), (int, float))
+                       for k in ("heartbeat_at", "ttl")) or data["ttl"] <= 0):
+            raise ValueError("existing lease path does not contain a board lease")
+    else:
+        data = None
+    if inherited and (not data or data["owner"] != os.environ["HERMES_BOARD_LEASE_OWNER"]
+                      or time.time() - data["heartbeat_at"] >= data["ttl"]):
+        raise ValueError("inherited exact owner does not hold a fresh lease")
+    return path, lock
+
+
 def renew_lease(lock: Path, owner: str) -> bool:
     # refresh alone resurrects an expired board-lease: first require a fresh holding.
     return lease("held", lock, owner) and lease("refresh", lock, owner) and lease("held", lock, owner)
 
 
-def archive_plan(path: Path, expected_digest: str) -> Path:
+def plan_identity(info: os.stat_result) -> tuple:
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def capture_plan(path: Path) -> tuple[bytes, tuple]:
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as f:
+        before = os.fstat(f.fileno())
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+            raise ValueError("plan must be a regular file without hardlink/inode aliases")
+        body = f.read()
+        identity = plan_identity(before)
+        if identity != plan_identity(os.fstat(f.fileno())) or identity != plan_identity(path.lstat()):
+            raise ValueError("plan changed since validation; retained without applying")
+    return body, identity
+
+
+class PlanArchiveError(ValueError):
+    def __init__(self, archive: Path):
+        self.archive = archive
+        super().__init__(f"plan changed since validation; input retained, captured checkpoint: {archive}; nothing applied")
+
+
+def archive_plan(path: Path, body: bytes, identity: tuple) -> Path:
     if ".applied" in path.stem:
         raise ValueError("archived plans cannot be replayed; reconcile current evidence into a new plan")
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    if digest != expected_digest:
+    if capture_plan(path) != (body, identity):
         raise ValueError("plan changed since validation; retained without applying")
+    digest = hashlib.sha256(body).hexdigest()
     archive = path.with_name(f"{path.stem}.{digest}.applied.json")
-    # Content-addressed, exclusive, no-clobber checkpoint. A new plan can use the
-    # default filename again; identical consumed input needs explicit reconciliation.
-    os.link(path, archive)
-    path.unlink()
+    # Copy the captured bytes, NOT a hardlink/re-open of mutable input. O_EXCL
+    # preserves checkpoints, including on partial IO failure. Never unlink the input:
+    # portable filesystems offer no atomic compare-and-unlink against replacement.
+    fd = os.open(archive, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w+b") as f:
+        f.write(body)
+        f.flush()
+        os.fsync(f.fileno())
+        f.seek(0)
+        if hashlib.sha256(f.read()).hexdigest() != digest:
+            raise ValueError(f"archive digest verification failed; checkpoint retained: {archive}")
+        os.fchmod(f.fileno(), 0o400)
+    try:
+        unchanged = capture_plan(path) == (body, identity)
+    except (OSError, ValueError):
+        unchanged = False
+    if not unchanged:
+        raise PlanArchiveError(archive)
     return archive
 
 
@@ -821,14 +922,16 @@ def validate_board_request(repo: Path, decl: dict, w: dict, observed: dict) -> s
     return ""
 
 
-def apply_board_only(repo: Path, decl: dict, plan_path: Path, plan: dict, plan_digest: str) -> int:
+def apply_board_only(repo: Path, decl: dict, plan_path: Path, plan: dict, plan_bytes: bytes,
+                     plan_stat: tuple, lock: Path) -> int:
+    plan_digest = hashlib.sha256(plan_bytes).hexdigest()
     # Validate incompatible fields before even acquiring a lease or archiving the plan.
     if (set(plan) - {"writes", "note", "dashboard", "roadmap"}
             or ("dashboard" in plan and plan["dashboard"] not in (None, []))
             or ("roadmap" in plan and plan["roadmap"] not in (None, ""))):
         print("PLAN REFUSED: board-only forbids dashboard/roadmap requests and unknown fields. Nothing written.")
         return 2
-    owner, lock = lease_owner(repo), lease_path()
+    owner = lease_owner(repo)
     entries = []
     acquired = False
     release_ok = None
@@ -848,7 +951,7 @@ def apply_board_only(repo: Path, decl: dict, plan_path: Path, plan: dict, plan_d
                 exit_code = 3
                 raise ValueError("LEASE HELD: plan kept; nothing written")
             acquired = True
-        archive = archive_plan(plan_path, plan_digest)
+        archive = archive_plan(plan_path, plan_bytes, plan_stat)
         for i, w in enumerate(plan.get("writes", []), 1):
             entry = {"i": i, "op": w.get("op") if isinstance(w, dict) else None,
                      "ref": w.get("ref", "") if isinstance(w, dict) else "", "status": "refused",
@@ -869,6 +972,8 @@ def apply_board_only(repo: Path, decl: dict, plan_path: Path, plan: dict, plan_d
                 entry["detail"] = f"precondition refused: {type(exc).__name__}: {exc}"
         outcome = "refused" if entries else "skipped"
     except Exception as exc:
+        if isinstance(exc, PlanArchiveError):
+            archive = exc.archive
         entries.append({"op": "apply", "status": "refused", "detail": f"{type(exc).__name__}: {exc}",
                         "mutation_attempted": False})
         outcome = "refused"
@@ -913,8 +1018,12 @@ def apply(repo: Path, plan_arg: str | None, board_only: bool = False) -> int:
         return 2
     plan_path = Path(plan_arg) if plan_arg else DEFAULT_PLAN
     try:
-        plan_bytes = plan_path.read_bytes()
-        plan_digest = hashlib.sha256(plan_bytes).hexdigest()
+        plan_path, lock = apply_paths(repo, plan_path)
+    except (OSError, ValueError) as exc:
+        print(f"PLAN PATH REFUSED: {exc}. Nothing written.")
+        return 4
+    try:
+        plan_bytes, plan_stat = capture_plan(plan_path)
         plan = json.loads(plan_bytes)
         if not isinstance(plan, dict) or not isinstance(plan.get("writes", []), list):
             raise ValueError("plan must be an object with a `writes` list")
@@ -923,12 +1032,12 @@ def apply(repo: Path, plan_arg: str | None, board_only: bool = False) -> int:
         return 1
     writes = plan.get("writes") or []
     if board_only:
-        return apply_board_only(repo, decl, plan_path, plan, plan_digest)
+        return apply_board_only(repo, decl, plan_path, plan, plan_bytes, plan_stat, lock)
     if any(isinstance(w, dict) and w.get("op") in RECOVERY_OPS for w in writes):
         print("PLAN REFUSED: recovery requires --apply PLAN --board-only; " + PilotGuardedAdapter.refusal())
         return 4
     ident = (proj.get("ticket_provider") or {}).get("identifier") or ""
-    owner, lock = lease_owner(repo), lease_path()
+    owner = lease_owner(repo)
     cap = write_cap()
     entries: list[dict] = []
     if len(writes) > cap:
@@ -1012,6 +1121,8 @@ def apply(repo: Path, plan_arg: str | None, board_only: bool = False) -> int:
             t = get(ref)
             if t is None:
                 return record(i, w, "error", "ticket unreadable")
+            if t["human"]:
+                return record(i, w, "skip", f"{ref} is held by the owner (lifecycle:human)")
             if any(comment_text(c) == body for c in t["comments"]):
                 return record(i, w, "skip", "already posted")
             low = re.sub(r"^\[[^\]]*\]\s*", "", body).lower()
@@ -1027,6 +1138,8 @@ def apply(repo: Path, plan_arg: str | None, board_only: bool = False) -> int:
             t = get(ref)
             if t is None:
                 return record(i, w, "error", "ticket unreadable")
+            if t["human"]:
+                return record(i, w, "skip", f"{ref} is held by the owner (lifecycle:human)")
             if t["group"] in ("completed", "cancelled"):
                 return record(i, w, "skip", f"already {t['lane']}")
             if op == "move":
@@ -1112,7 +1225,7 @@ def apply(repo: Path, plan_arg: str | None, board_only: bool = False) -> int:
                 print("LEASE HELD: nothing written; plan kept")
                 return 3
             acquired = True
-        archive_plan(plan_path, plan_digest)
+        archive_plan(plan_path, plan_bytes, plan_stat)
         for i, w in enumerate(writes, 1):
             # Legacy mode remains non-atomic; refresh before every constituent subprocess too.
             if not renew_lease(lock, owner):

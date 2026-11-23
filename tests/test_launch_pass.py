@@ -497,6 +497,24 @@ def test_apply_never_writes_on_a_lifecycle_human_ticket(tmp_path, monkeypatch):
     assert out.stdout.count("lifecycle:human") >= 7
 
 
+@pytest.mark.parametrize('op', ['comment', 'rank', 'move', 'close', 'cancel'])
+def test_normal_apply_honors_human_on_its_final_read(repo, op):
+    (repo.role / '.scripts' / 'launch-dashboard.py').write_text('def run_apply(*args):\n    return []\n')
+    shim = Path(repo.env['PATH'].split(os.pathsep)[0]) / 'px'
+    shim.write_text(shim.read_text().replace(
+        'print(json.dumps({"ticket": t}))',
+        "count_path = state + '/final-read-count'\n"
+        "            count = int(open(count_path).read()) + 1 if os.path.exists(count_path) else 1\n"
+        "            with open(count_path, 'w') as f: f.write(str(count))\n"
+        "            if count == 2: t['label_names'].append('lifecycle:human')\n"
+        '            print(json.dumps({"ticket": t}))'))
+    repo.plan({'writes': [{'op': op, 'ref': 'EARS-2', 'text': 'never sent', 'rank': 1, 'lane': 'Backlog'}]})
+    out = repo.run('--apply')
+    assert out.returncode == 0 and 'lifecycle:human' in out.stdout
+    assert repo.writes() == []
+    assert (repo.state / 'final-read-count').read_text() == '2'
+
+
 def test_brief_marks_a_lifecycle_human_ticket_held(tmp_path, monkeypatch):
     r = Repo(tmp_path, monkeypatch, tickets=[ticket(2, "In Progress", labels=["lifecycle:human"])])
     out = r.run("--monitor")
@@ -537,7 +555,10 @@ def test_apply_backs_off_when_another_driver_holds_the_lease(repo):
 def test_apply_archives_plan_and_writes_receipt(repo):
     plan = repo.plan({"writes": [{"op": "comment", "ref": "EARS-2", "text": "x"}], "note": "hello"})
     out = repo.run("--apply")
-    assert not plan.exists()
+    assert plan.exists()  # retained: no portable atomic compare-and-unlink
+    archive = next((repo.role / 'runtime').glob('launch-pass.*.applied.json'))
+    assert archive.read_bytes() == plan.read_bytes()
+    assert archive.stat().st_ino != plan.stat().st_ino
     assert len(list((repo.role / "runtime").glob("launch-pass.*.applied.json"))) == 1
     receipts = list((repo.role / "runtime" / "launch-receipts").glob("*.json"))
     assert len(receipts) == 1
