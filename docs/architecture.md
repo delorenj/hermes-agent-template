@@ -70,7 +70,7 @@ never a key value.
 
 There is no per-agent systemd unit, so no per-agent `LoadCredentialEncrypted`
 model credential is rendered any more. Chat-channel credentials are stored in
-1Password and resolved natively by Hermes from the named profile's
+DeLoSecrets and resolved natively by Hermes from the named profile's
 `secrets.onepassword.env` mapping. Raw chat tokens are forbidden in every
 dotenv file, including ignored `runtime/.env`.
 
@@ -190,11 +190,11 @@ The BotFather token is an invocation-only provisioning input: shared
 `fleet.env` may carry the non-secret allow-list policy but is never allowed to
 supply `TELEGRAM_BOT_TOKEN`. Provisioning verifies `getMe`, rejects a token or
 bot identity already owned anywhere in the local fleet, atomically writes the
-credential in 1Password, maps only its `op://` reference into the named profile,
+credential in DeLoSecrets, maps only its `op://` reference into the named profile,
 and records safe identity metadata in `role.yaml` and the registry. Hermes'
 scoped runtime lock remains a second line of defense against duplicate pollers.
 
-A token the operator already stored in 1Password is adopted by reference
+A token the operator already stored in DeLoSecrets is adopted by reference
 instead of pasted: run `.scripts/30-telegram.sh` with
 `TELEGRAM_BOT_TOKEN_REF=op://DeLoSecrets/<item-uuid>/<field>` (the operator's
 id is always allowed; `TELEGRAM_ALLOWED_USERS` adds others). The token is read through
@@ -252,7 +252,7 @@ bot token; provisioning rejects token reuse and a verified bot identity already
 owned by another registry entry.
 
 The bot token is verified through Slack's read-only `auth.test` endpoint.
-Credentials live only in 1Password; the named profile contains `op://`
+Credentials live only in DeLoSecrets; the named profile contains `op://`
 references under `secrets.onepassword.env`. The shared `~/.hermes/.env`,
 `fleet.env`, ignored `runtime/.env`, `role.yaml`, and fleet registry never
 contain Slack tokens. The non-secret allowed-user policy may be inherited from
