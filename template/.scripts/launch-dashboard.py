@@ -538,7 +538,7 @@ def info_from_raw(ref: str, t: dict, proj: dict) -> dict:
         "url": t.get("url") or plane_url(proj, ref), "gist": gist(t),
         "waiting": owner_waiting(labels, t.get("state_group") or ""),
         "bug": any(l in ("bug", "kind:bug") for l in labels),
-        "origin": "agent" if (t.get("external_id") or t.get("external_source")) else "owner",
+        "origin": "agent" if (t.get("external_id") or t.get("external_source") or "agent-filed" in labels) else "owner",
     }
 
 
