@@ -950,3 +950,13 @@ def test_apply_prints_the_read_trouble_in_the_ops_receipt(dash):
     out = send(dash, {"dashboard": [{"op": "marketplaces", "value": ["google_play"]}]}, PX_SHIM_DEAD="EARS-4")
     line = [l for l in out.stdout.splitlines() if l.startswith("dashboard render:")][0]
     assert "1 ticket read(s) failed" in line and "1 card(s) unreadable (EARS-4)" in line
+
+
+def test_agent_filed_label_is_agent_origin_not_an_owner_blocker(dash):
+    # An agent session on the owner's Plane key files as the owner's account; px adds agent-filed
+    # (pilot src/agent-session.js), and that label alone makes the ticket the agent's.
+    mod = load_mod(dash)
+    proj = {"workspace": "33god"}
+    raw = {"name": "Agent bug", "state_name": "Todo", "state_group": "unstarted", "priority": "high", "label_names": ["bug", "agent-filed"]}
+    assert mod.info_from_raw("DEMO-9", raw, proj)["origin"] == "agent"
+    assert mod.info_from_raw("DEMO-9", {**raw, "label_names": ["bug"]}, proj)["origin"] == "owner"
