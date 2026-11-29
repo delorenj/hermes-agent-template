@@ -83,7 +83,7 @@ that is merely *behind* HEAD is a WARN that the next fleet-sync clears; do not h
 4. **Release dirs are retired.** `~/.local/share/hermes-agent/retired-20261017/` holds the old ones; nothing
    references them. Do not recreate `releases/<sha>`: `install-local.sh` refuses (`hermes-runtime-dropin.py` and `retrofit-70-envfile.sh` are retired stubs that refuse to run).
 
-## The 1Password budget is a first-class constraint
+## The DeLoSecrets budget is a first-class constraint
 
 hermes resolves ~19 `op://` refs per gateway start with no cross-restart cache.
 The account cap is **1000 read_write/day**.
@@ -106,7 +106,7 @@ The account cap is **1000 read_write/day**.
   | restart #1 (cold, writes the cache) | **3** |
   | restart #2 (within TTL) | **0** |
 
-  Both starts logged `1Password: applied 20 secrets` and came up with Telegram
+  Both starts logged `DeLoSecrets: applied 20 secrets` and came up with Telegram
   connected — the second resolved every one of them from disk. Note the real
   cold cost is ~3 account operations, not the ~19 the ref count suggests: `op`
   batches refs per request.

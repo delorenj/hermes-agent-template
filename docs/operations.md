@@ -32,8 +32,8 @@ invocations).
 | 05 fleet env | Ensure `~/.hermes/fleet.env` exists (shared Hermes binary/repo/registry source-of-truth), populated from `config.toml` | n/a |
 | 10 hermes profile | Create a clean named profile without cloning credentials; seed an empty `config.delta.yaml`; project the owning project's declared skills through Skillex `profile sync` (requires its `.agents/skills.json`); reject legacy raw channel credentials for approval-gated migration | n/a |
 | 20 local runtime | Populate missing files from role-local `.runtime-scaffold/` into ignored `./runtime/`, then audit/apply `flume remediate hermes.runtime-singleton`; the named profile remains a real directory | `SKIP_RUNTIME_REPO=1` |
-| 30 telegram | Verify an invocation-supplied, profile-dedicated BotFather token; reject fleet reuse; store it in 1Password and map only an `op://` reference | `SKIP_TELEGRAM=1` |
-| 31 slack | Deferred by default; verify a dedicated app+bot pair with `auth.test`, store both in 1Password, and map references only | `SKIP_SLACK=1` |
+| 30 telegram | Verify an invocation-supplied, profile-dedicated BotFather token; reject fleet reuse; store it in DeLoSecrets and map only an `op://` reference | `SKIP_TELEGRAM=1` |
+| 31 slack | Deferred by default; verify a dedicated app+bot pair with `auth.test`, store both in DeLoSecrets, and map references only | `SKIP_SLACK=1` |
 | 40 plane | Create Plane project in 33god workspace (1:1 with agent), patch identifier into role.yaml | `SKIP_PLANE=1` |
 | 60 bloodbank | Compatibility checkpoint for fleet-shared routing; installs no files, dependencies, or services | `SKIP_BLOODBANK=1` remains a no-op |
 | 70 systemd | Install the profile gateway user unit, and remove the retired heartbeat unit if an older install left one | `SKIP_SYSTEMD=1` |
@@ -190,7 +190,7 @@ for every desk:
 | `A2A_HOST` | `0.0.0.0` | all interfaces (hostname routing, tailnet), not loopback |
 | `A2A_ALLOW_ALL_USERS` | `true` | single operator: any caller holding the token is trusted |
 
-They live in the 1Password item `Hermes A2A Gateway` (DeLoSecrets, `bo3wkjm35jhewyzmxpv6pd6ygu`) and reach
+They live in the DeLoSecrets item `Hermes A2A Gateway` (DeLoSecrets, `bo3wkjm35jhewyzmxpv6pd6ygu`) and reach
 each desk as `secrets.onepassword.env` references, the path every other fleet credential takes. A
 multiplexed profile never reads the process environment, and a third of the desks keep a private `.env`,
 so neither a systemd `Environment=` line nor a shared `~/.hermes/.env` edit would reach them.
@@ -285,7 +285,7 @@ to allow additional users.
 
 The token is captured before shared fleet configuration is loaded, verified
 through Telegram `getMe`, checked against local token and bot-identity owners,
-and stored directly in the configured 1Password vault. Only its `op://`
+and stored directly in the configured DeLoSecrets vault. Only its `op://`
 reference is mapped into `secrets.onepassword.env` in the named profile delta;
 no dotenv file may contain `TELEGRAM_BOT_TOKEN`. The manifest and registry
 store only verified bot identity metadata. `TELEGRAM_ALLOWED_USERS` is
@@ -311,7 +311,7 @@ ENABLE_SLACK=1 \
 The step calls Slack's read-only `auth.test` endpoint for the bot token, checks
 the local fleet for token or bot-identity reuse, and records only the verified
 workspace/bot identity in `role.yaml` and the fleet registry. Tokens are stored
-in 1Password and only their `op://` references are mapped into the named
+in DeLoSecrets and only their `op://` references are mapped into the named
 profile. They must never be placed in `runtime/.env`, `~/.hermes/.env`, or
 `~/.hermes/fleet.env`.
 

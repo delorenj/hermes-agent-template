@@ -13,7 +13,7 @@ Linux hosts follow the same order; the macOS-only parts are marked.
 > **Scope.** This adopts a host as *its own* 33GOD host (own registry, own memory
 > service, own secrets). It never adds rows to the operator's registry, never
 > copies the operator's Hindsight banks, SOULs or personalities, and never puts
-> DeLoSecrets references or a 1Password service token on someone else's machine
+> DeLoSecrets references or a DeLoSecrets service token on someone else's machine
 > unless the operator says so.
 
 ## 0. Decisions to get from the operator first
@@ -264,7 +264,7 @@ op read '<ref>' | ssh host '<python that upserts KEY into each .env with umask 0
 Preserve every other line; chmod every `.env*` (including old `.env.bak` copies
 and copies inside old migration backups, e.g. `~/.hermes/migration/openclaw/*/backups/**/.env`)
 to 0600 (`find ~/.hermes -name '.env*' -type f -not -name '*.lock' -not -perm 600`);
-prove with length/prefix only. Never write a 1Password item path into anything
+prove with length/prefix only. Never write a DeLoSecrets item path into anything
 left on the host (logs and notes copied there included); say "operator-side ref". A local Hindsight bearer token is copied
 on the host itself, never transferred. With target-local `.env` files (no vault),
 `hermes.gateway-routing` reports "secrets.onepassword.env maps no

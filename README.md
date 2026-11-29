@@ -49,7 +49,7 @@ The template will:
 4. Create ignored role-owned state at `agents/hermes/pm/runtime/`; HERMES_HOME remains the named profile
 5. Populate missing files from the runtime scaffold (SOUL.md, memories, and role state)
 6. Refuse any stale project gitlink or `.gitmodules` mapping for that runtime
-7. Verify a profile-dedicated BotFather token, store it in 1Password, and map only its `op://` reference
+7. Verify a profile-dedicated BotFather token, store it in DeLoSecrets, and map only its `op://` reference
 8. Defer Slack by default, or wire a dedicated app+bot pair through the same reference-only contract
 9. Create a Plane project in your configured workspace
 10. Mark Bloodbank ingress as fleet-scoped, with no per-profile consumer
@@ -228,7 +228,7 @@ exists. Retirement fails closed: a user-manager/query error, failed disable, or
 anything short of explicit `inactive` plus `disabled` leaves the unit file and
 registry metadata intact and reports unhealthy drift.
 
-Telegram and Slack ownership checks, identity claims, 1Password reference
+Telegram and Slack ownership checks, identity claims, DeLoSecrets reference
 writes, and registry upserts serialize on `${registry_file}.lock`. The lock is
 held by `flock`, so a crashed process cannot leave a stale logical lock; registry
 writes use an atomic replace, sync the containing directory where supported, and
@@ -267,7 +267,7 @@ is the shared Codex CLI/app-server config/auth home.
 
 Telegram bot tokens and Slack bot/app tokens are deliberately excluded from
 this shared layer and every on-disk dotenv file. Provisioning writes them to
-the configured 1Password vault and maps only `op://` references through the
+the configured DeLoSecrets vault and maps only `op://` references through the
 named profile's `secrets.onepassword.env`; fleet config may carry the
 non-secret allow-list policies as a convenience.
 
