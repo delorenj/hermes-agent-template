@@ -111,11 +111,20 @@ async function main() {
     async request(method, url, body) {
       const remaining = DEADLINE_MS - (Date.now() - started);
       const allowed = new URL(`${this.boardUrl()}/`), requested = new URL(url);
-      if (method !== 'GET' || requested.origin !== allowed.origin || !requested.pathname.startsWith(allowed.pathname) || requested.username || requested.password || ++reads > MAX_READS || remaining <= 0) throw new Error('observation read/deadline/binding bound');
-      process.env.PLANE_REQUEST_TIMEOUT_MS = String(Math.max(1, Math.min(3000, remaining)));
-      const value = await super.request(method, url, body);
-      if (Date.now() - started >= DEADLINE_MS || JSON.stringify(value).length > 2_000_000) throw new Error('observation response/deadline bound');
-      return value;
+      if (method !== 'GET' || body !== undefined || !['http:', 'https:'].includes(requested.protocol) || requested.origin !== allowed.origin || !requested.pathname.startsWith(allowed.pathname) || /%(?:2e|2f|5c)/iu.test(requested.pathname) || requested.username || requested.password || requested.hash || reads >= MAX_READS || remaining <= 0) throw new Error('observation read/deadline/binding bound');
+      // Pilot owns resource methods and credential resolution. Override only this
+      // scoped read transport: its shared sender follows redirects by default.
+      // One budget increment is one fetch, with no redirect hop or retry allowed.
+      reads++;
+      const response = await fetch(requested, {
+        method: 'GET', redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer',
+        headers: { 'X-API-Key': this.key, 'User-Agent': 'pilot' },
+        signal: AbortSignal.timeout(Math.max(1, Math.min(3000, remaining))),
+      });
+      if (!response.ok || response.redirected) throw new Error('observation HTTP source unavailable');
+      const text = await response.text();
+      if (Date.now() - started >= DEADLINE_MS || text.length > 2_000_000) throw new Error('observation response/deadline bound');
+      return JSON.parse(text);
     }
   }
   const board = openBoard(cfg, BoundedPlane);
