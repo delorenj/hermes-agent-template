@@ -585,7 +585,7 @@ def gather(repo: Path, decl: dict, proj: dict, wanted: set[str], rows: list[dict
     the rest come from the cache (marked stale) so a render never outlives the pass's tool call."""
     b = Board()
     try:
-        _, where, groups = LP.ref_dirs(repo, decl)
+        _, where, groups, _ = LP.ref_dirs(repo, decl)
     except Exception as e:
         b.error = f"{type(e).__name__}: {e}"[:160]
         return b
