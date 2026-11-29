@@ -28,10 +28,14 @@ Normal `--apply` below renders and publishes; do not use it when publication is 
 The explicit isolation grammar is `[--repo REPO] --apply PLAN --board-only` (PLAN required).
 Omit dashboard and roadmap requests. Board-only never imports the dashboard, calls its renderer
 or publisher, writes the roadmap, or runs the repo monitor, even for empty/refused plans.
-**This source currently refuses every board-only mutation:** Pilot does not expose a
-provider-conditional mutation seam. `pilot_guarded_mutation_unavailable` is a dependency,
-not a suggestion to call `px move`, `px release`, labels or a product-local writer instead.
-No recovery is supported yet. Report the refusal and retain the receipt; do not dispatch work.
+**This source currently refuses every board-only mutation.** It can consume Pilot PX-35's
+real JavaScript capability/proposal/refusal API from an exact verified local source export;
+that API supplies no provider-conditional sends. Ordinary CLI observations alone are
+incomplete native preconditions (`updated_at` is not a guarded revision). A refused
+resume never authorizes final unhold, and generic clear-hold has no Pilot constituent.
+`pilot_guarded_mutation_unavailable` is a dependency, not a suggestion to call `px move`,
+`px release`, labels or a product-local writer instead. Never set up a runtime source
+selector to try recovery. No recovery is supported yet; retain the private refusal receipt.
 
 The reserved recovery schema is `hold`, `clear-hold`, `resume`: each needs reason, evidence,
 expected lane/holds/revision (`updated_at`), and one hold or explicit `remove_holds`. Only

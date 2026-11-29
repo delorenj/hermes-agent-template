@@ -63,11 +63,12 @@ requests refuse. Reads are fresh per entry; second endpoints are checked too.
 `clear-hold` refuses removing the last hold outside Backlog; guarded resume must be
 used to expose ready work. Remaining holds refuse resume. This revision conservatively
 refuses any relation-bearing resume rather than guessing blocker status; even an
-otherwise eligible request is refused by `PilotGuardedAdapter`.
+otherwise eligible request is refused. This checkpoint consumes the real PX-35 Board
+API where explicit complete native proposal data exists; it does not invent a sender.
 
 ## Pilot-owned dependency and future acceptance
 
-Read-only inspection found ordinary unconditional PATCH in
+Read-only inspection of the original base found ordinary unconditional PATCH in
 `pilot/src/providers/plane.js` (`move`, `edit`), read/delta/PATCH in
 `src/commands/label.js` and `src/plane.js`, and no public expected-revision guard in
 `src/surface.js`. The internal `provider-helper.js` checks content before unconditional
@@ -88,10 +89,75 @@ Pilot must own and document a conditional mutation seam covering:
   constituent mutations and immediately after the final preflight GET.
 
 A fresh GET, extra readback or advisory lease cannot close the GET/PATCH race.
-After the owner supplies this seam, replace the refusing Adapter only following
+After Infrastructure supplies an implemented provider protocol (INFR-165's completed
+assessment is **not** that implementation), evolve the refusal-only consumer only following
 independent specification review, then run stateful copied-CLI success, within-compound
 race, partial-failure/retry and provider-commit-point tests. Those success tests cannot
 honestly pass today. No source PASS is deployed readiness.
+
+## Real Pilot consumer: bounded local evidence only
+
+The adjacent `launch-pilot-refusal.mjs` calls **the actual**
+`openBoard(cfg, NoTransport).protectedPM.capabilities()` / `mutate()` API, not a
+reimplementation of its capability engine. It uses the owner's existing injected
+Plane-client test seam; even an accidental ordinary Board call throws. It never
+resolves credentials, discovers installed configuration or runs the installed CLI.
+The private-fixture `LAUNCH_PILOT_SOURCE` selector locates an offline export only,
+not an enable flag. No runtime configuration is changed or recommended.
+
+Pilot identity is `b0f9dea8aa78bf0548f239af7f178f383748d722` (PX-35).
+Before import, all 70 files under `src/`, `schemas/` and `package.json` are checked:
+SHA256 of sorted `path + NUL + file-SHA256 + LF` records must be
+`f8d034c127fe615659550e96c4d19345a5bbfa5bdcbec4e7bef1a838410260b2`.
+Symlink/multilink exports refuse. This pins local source identity, not deployment
+attestation, and is not a defense against a malicious filesystem owner racing imports.
+No Pilot source is copied into the template or changed.
+
+For reviewed **private fixtures only**, optional per-write `protected_proposal` carries
+the owner's full launch proposal schema. Hold/resume/comment are representable only
+when they match the fresh explicit native ticket ID, board, state, complete labels
+and assignments, and a separate opaque native `revision`. Missing arrays do not mean
+empty; ordinary `updated_at` is only a stale-plan comparator, never provider CAS.
+Actor IDs and eligibility assertions remain unverified proposal data. No native ID,
+actor, revision or complete snapshot is derived from a name or plan expectation.
+The ordinary Pilot read surface does not supply all that metadata today: normal plans
+receive a capabilities report and an explicit incomplete-observation refusal.
+
+Only `launch_hold`, `launch_resume` and `launch_comment` are integrated as refusal
+proposals. Other operations have **no safe mapping** here. In particular generic
+`clear-hold` is not `launch_final_unhold`; a refused resume cannot supply its required
+verified readback/relation revision. No final-unhold, relation or enabled sequence
+is synthesized. No preparatory comment, lookup, retry, rollback or fallback is sent.
+
+Receipts retain the exact owner capability report and proposal receipt, including
+individually named required/missing capabilities. Runtime guarantees are **unknown**;
+Plane's historical image audit reports its separately inspected shared guarantees
+**unsupported**, not current runtime support. Effects-none is invocation-only, prior
+outcome remains unknown even after an ordinary applied-then-error call or duplicate
+CLI invocation. Spoofed supported/applied reports stop the pass as **uncertain unsafe**,
+never success; all board mutation requests still refuse and exit nonzero.
+
+`tests/test_launch_pilot_consumer.py` exports the exact owner Git checkpoint read-only,
+runs the copied canonical CLI with sanitized HOME/HERMES_HOME/XDG/TMPDIR, traps HTTP
+and ordinary transports, and checks granular refusal, incomplete data, schema mismatch,
+drift, duplicate/prior uncertainty, source tampering and hostile helper reports.
+The five existing retention/board-only/pass/dashboard/heartbeat suites remain required.
+A fixture-native revision is test data, not evidence that Plane implements that revision.
+
+### Acceptance remains partial
+
+- CAP-1: **blocked** — safe actual hold/clear/resume requires Infrastructure's provider
+  transaction/native-human protocol plus owner readback/reconciliation implementation.
+  PX-35 DONE supplies grammar/refusal, INFR-165 DONE supplies read-only assessment;
+  neither enables writes or proves recovery.
+- CAP-2: source isolation/refusal evidence only — dashboard never imported on this path;
+  ordinary publication-authorized behavior remains separate. No deployed-byte proof.
+- CAP-3: local leases, retention and truthful owner refusal/uncertainty are exercised;
+  applied/partial provider receipts, atomic native races and successful recovery absent.
+
+Independent spec and distinct quality review of the exact frozen commit are still
+parent gates. The next consumer pin/scaffold/publication/rollout steps below are
+**unapplied**, separately authorized work, not implied by this source PASS.
 
 ## Local retention
 
@@ -138,6 +204,14 @@ on its final read, but this does not close its pre-existing provider commit-poin
 3. Run Flume's existing FLUME-97/104/33GOD-114 script-scaffold preservation tests
    against that accepted pin in an isolated consumer lane. Verify the installed CLI
    version and actual pinned template before preparing a remediation preview.
+   Read-only source inspection confirms `parity/rules.ts:templateFiles` recursively
+   enumerates `.scripts/**`; its migrate loop copies every non-excluded managed file,
+   so `launch-pilot-refusal.mjs` needs no separate copy allowlist. The observer's
+   `org/scaffold.ts` derives all template blobs from the committed gitlink, and
+   `scaffold/compare.ts` excludes repo-owned launch includes. These are inspected
+   preservation seams, **not** an executed remediation/scaffold acceptance test.
+   Do not install/configure a Pilot source selector as part of rollout; a future
+   supported protocol and accepted source identity require a new reviewed change.
 4. Only with authority for the exact target, preview:
    `flume remediate hermes.pm-scaffold <verified-GIB-repo> --agent green-in-between-pm --scripts-only --dry-run --json`.
    Review the whole script bundle; refuse modified/foreign drift. Preserve

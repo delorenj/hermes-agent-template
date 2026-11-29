@@ -17,7 +17,7 @@ is `launch` -> `live`; `steady` is for projects that are neither.
                                    board-driver lease, with a write cap and a receipt
   launch-pass.py --apply PLAN --board-only
                                    isolated board path: no dashboard import/render/publish or roadmap.
-                                   Board mutations currently REFUSE: Pilot conditional-write seam missing.
+                                   Board mutations currently REFUSE: Pilot provider protocol missing.
   launch-pass.py --check           parse and print the declaration as JSON (debugging; exit 1 if broken)
 
 Declaration (`.launch.yaml`, no status inside):
@@ -51,8 +51,9 @@ Env: LAUNCH_PASS_DATE (YYYY-MM-DD, tests), LAUNCH_PASS_MAX (write cap, default 1
 LAUNCH_LEASE_WAIT (seconds to wait for a held lease, default 45).
 Exception boundary: `--apply PLAN --board-only` never loads the dashboard, even for an
 empty/refused plan. It rejects dashboard/roadmap requests before effects. Constrained hold,
-clear-hold and resume requests are validated but MUST refuse until Pilot owns a conditional
-mutation seam. Ordinary apply remains legacy GET/PATCH, not a verified recovery protocol.
+clear-hold and resume requests are validated but MUST refuse: Pilot's proposal/refusal
+API is integrated, but no provider guarded protocol exists. Ordinary apply remains
+legacy GET/PATCH, not a verified recovery protocol.
 """
 from __future__ import annotations
 
@@ -795,7 +796,7 @@ def archive_plan(path: Path, body: bytes, identity: tuple) -> Path:
 
 def source_version() -> dict:
     return {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in (Path(__file__), LEASE_SCRIPT, PROMPT) if p.is_file()}
+            for p in (Path(__file__), LEASE_SCRIPT, PROMPT, HERE / "launch-pilot-refusal.mjs") if p.is_file()}
 
 
 def write_receipt(repo: Path, owner: str, plan: dict, entries: list[dict], **extra) -> Path:
@@ -813,22 +814,108 @@ def write_receipt(repo: Path, owner: str, plan: dict, entries: list[dict], **ext
     return path
 
 
-class PilotGuardedAdapter:
-    """No conditional Pilot CLI exists at this source pin. Never fall back to GET/PATCH.
+PILOT_BRIDGE = HERE / "launch-pilot-refusal.mjs"
 
-    This Adapter deliberately has no configurable command or fixture enable switch.
-    A future owner-reviewed implementation must supply provider-enforced preconditions,
-    constituent readback and uncertain-write reconciliation before enabling recovery.
+
+def pilot_refusal(repo: Path, w: dict, observed: dict) -> dict:
+    """Consume the real owner API, never elevate it into a sending lane.
+
+    The source selector only locates a byte-pinned offline export. It cannot enable
+    writes. Ordinary CLI observations lack a native revision/complete ID mapping;
+    those requests receive capabilities plus an explicit incomplete refusal.
     """
-
-    @staticmethod
-    def refusal() -> str:
-        return ("pilot_guarded_mutation_unavailable: Pilot must provide a conditional mutation seam; "
-                "fresh GET + advisory lease is not provider CAS. No board mutation attempted")
+    result: dict = {"detail": "pilot_guarded_mutation_unavailable: no verified Pilot source export; no board mutation attempted",
+                    "effects_scope": "this_invocation_only", "prior_outcome": "unknown"}
+    source = os.environ.get("LAUNCH_PILOT_SOURCE")
+    if not source:
+        return result
+    cfg = (project(repo).get("ticket_provider") or {})
+    # No ambient Pilot configuration, credential resolution or default live endpoint.
+    binding = {"provider": cfg.get("type", "plane"), "base": cfg.get("base"),
+               "workspace": cfg.get("workspace"), "board": cfg.get("board_id"),
+               "scopeLabel": cfg.get("scope_label")}
+    proposal = w.get("protected_proposal")
+    mismatch = "incomplete native observation/proposal; updated_at is not a provider revision"
+    kind = {"hold": "launch_hold", "resume": "launch_resume", "comment": "launch_comment"}.get(w["op"])
+    if not kind:
+        mismatch = ("no safe Pilot constituent mapping for " + w["op"] +
+                    "; clear-hold is not final-unhold; refused resume supplies no readback")
+        proposal = None
+    elif proposal is not None:
+        t = observed.get(w.get("ref"), {}).get("native", {})
+        try:
+            guards, payload = proposal["guards"], proposal["payload"]
+            expected = guards["expected"]
+            target = proposal["target"]
+            if (not {"type", "base", "workspace", "board_id", "scope_label"}.issubset(cfg)
+                    or any(not isinstance(cfg[k], str) or not cfg[k].strip()
+                           for k in ("base", "workspace", "board_id"))
+                    or proposal["constituent"] != kind or not t.get("revision")
+                    or t["revision"] != guards["expected_revision"]
+                    or t["revision"] == observed[w["ref"]]["revision"]
+                    or target != {"workspace": binding["workspace"], "board_id": binding["board"],
+                                  "scope_label": binding["scopeLabel"], "ticket_id": t["id"]}
+                    or t["project"] != binding["board"]
+                    or expected != {"state": t["state"], "labels": t["labels"], "assignments": t["assignments"]}
+                    or sorted(l["name"] for l in t["labels"]) != sorted(observed[w["ref"]]["labels"])
+                    or t["state"]["name"] != observed[w["ref"]]["lane"]
+                    or t["state"]["group"] != observed[w["ref"]]["group"]
+                    or t["assignments"] != observed[w["ref"]]["assignees"]):
+                raise ValueError("proposal does not match complete native observation")
+            # Exact intent is constrained here; the owner validates native ID grammar.
+            comment = w.get("text") if kind == "launch_comment" else w["reason"] + "\n" + w["evidence"]
+            if payload.get("comment") != comment:
+                raise ValueError("proposal comment differs from reviewed intent")
+            if kind == "launch_hold" and (set(payload) != {"labels", "comment"}
+                    or payload["labels"].get("remove") != []
+                    or [l["name"] for l in payload["labels"]["add"]] != [w["hold"]]):
+                raise ValueError("hold delta differs from reviewed intent")
+            if kind == "launch_resume" and (set(payload) != {"state", "comment"}
+                    or payload["state"]["name"] != "Todo"):
+                raise ValueError("resume must retain holds and propose Todo only")
+            if kind == "launch_comment" and set(payload) != {"comment"}:
+                raise ValueError("comment must not propose another effect")
+            mismatch = ""
+        except (KeyError, TypeError, ValueError):
+            proposal = None
+    try:
+        proc = subprocess.run(["node", str(PILOT_BRIDGE)], input=json.dumps(
+            {"source": source, "cfg": binding, "proposal": proposal}),
+            capture_output=True, text=True, cwd=repo, timeout=30)
+        if proc.returncode:
+            raise ValueError("owner bridge/source unavailable or identity mismatch")
+        report = json.loads(proc.stdout)
+        if not isinstance(report, dict):
+            raise ValueError("malformed owner bridge report")
+        result["pilot"] = report
+        receipt = report.get("receipt")
+        caps = report.get("capabilities", {})
+        if (report.get("source") != {"commit": "b0f9dea8aa78bf0548f239af7f178f383748d722",
+                                     "sha256": "f8d034c127fe615659550e96c4d19345a5bbfa5bdcbec4e7bef1a838410260b2"}
+                or not isinstance(caps, dict) or caps.get("execution") != "refusal_only"
+                or caps.get("deployment") != "unknown"
+                or any(v != "unknown" for k in ("guarantees", "launch_guarantees")
+                       for v in caps.get(k, {}).values())
+                or (proposal is not None and receipt is None)
+                or (receipt is not None and not isinstance(receipt, dict))):
+            return {**result, "status": "uncertain", "mutation_attempted": None,
+                    "detail": "unsafe unexpected Pilot capability/identity/result; not success; no replay/fallback"}
+        if receipt is not None and not (receipt.get("ok") is False and receipt.get("refused") is True
+                and receipt.get("attempted") is False and receipt.get("attempts") == []
+                and receipt.get("effects") == "none" and receipt.get("effects_scope") == "this_invocation_only"
+                and receipt.get("outcome") == "not_attempted" and receipt.get("prior_outcome") == "unknown"
+                and receipt.get("retry") == "do_not_send"
+                and receipt.get("code") in ("protected_pm_unavailable", "protected_pm_invalid_request")):
+            return {**result, "status": "uncertain", "mutation_attempted": None,
+                    "detail": "unsafe unexpected Pilot result; not success, no replay/fallback; prior outcome unknown"}
+        result["detail"] = "pilot_guarded_mutation_unavailable: " + (mismatch or (receipt or {}).get("code", "missing refusal receipt"))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        result["detail"] = "pilot_guarded_mutation_unavailable: owner bridge/source unavailable or identity mismatch; no fallback"
+    return result
 
 
 def recovery_shape(w: dict) -> str:
-    if set(w) - {"op", "ref", "reason", "evidence", "expected", "hold", "remove_holds"}:
+    if set(w) - {"op", "ref", "reason", "evidence", "expected", "hold", "remove_holds", "protected_proposal"}:
         return "unknown recovery field"
     for key in ("reason", "evidence"):
         if not isinstance(w.get(key), str) or not w[key].strip():
@@ -872,7 +959,10 @@ def board_precondition(repo: Path, ref: str) -> dict:
     if t.get("archived_at"):
         raise ValueError(f"{ref}: archived ticket")
     return {"lane": t.get("state_name"), "holds": sorted(h for h in labels if h in HOLD_LABELS),
-            "revision": t["updated_at"], "labels": labels, "assignees": t["assignees"]}
+            "revision": t["updated_at"], "labels": labels, "assignees": t["assignees"],
+            "group": t["state_group"],
+            "native": {"id": t.get("id"), "project": t.get("project"), "revision": t.get("revision"),
+                       "state": t.get("state"), "labels": t.get("labels"), "assignments": t["assignees"]}}
 
 
 def validate_board_request(repo: Path, decl: dict, w: dict, observed: dict) -> str:
@@ -967,10 +1057,16 @@ def apply_board_only(repo: Path, decl: dict, plan_path: Path, plan: dict, plan_b
                           else "write is not an object")
                 if not renew_lease(lock, owner):
                     raise ValueError("lease lost/expired during precondition reads")
-                entry["detail"] = reason or PilotGuardedAdapter.refusal()
+                if reason:
+                    entry["detail"] = reason
+                else:
+                    entry.update(pilot_refusal(repo, w, entry["observed"]))
+                    if entry["status"] == "uncertain":
+                        break  # unexpected result is unsafe: no subsequent constituent/replay
             except Exception as exc:
                 entry["detail"] = f"precondition refused: {type(exc).__name__}: {exc}"
-        outcome = "refused" if entries else "skipped"
+        outcome = ("uncertain" if any(e["status"] == "uncertain" for e in entries)
+                   else "refused" if entries else "skipped")
     except Exception as exc:
         if isinstance(exc, PlanArchiveError):
             archive = exc.archive
@@ -984,11 +1080,13 @@ def apply_board_only(repo: Path, decl: dict, plan_path: Path, plan: dict, plan_b
         write_receipt(repo, owner, plan, entries, board_only=True, outcome=outcome,
                       lease_path=str(lock), lease_released=release_ok, plan_sha256=plan_digest,
                       archive=str(archive) if archive else None,
-                      atomicity="unavailable: no provider conditional mutation; all board writes refused")
+                      atomicity=("unsafe unexpected dependency result; effects unknown; no fallback/replay"
+                                 if outcome == "uncertain" else
+                                 "unavailable: no provider conditional mutation; all board writes refused"))
     except Exception as exc:
-        print(f"RECEIPT FAILED: {type(exc).__name__}: {exc}; no board mutation attempted", file=sys.stderr)
+        print(f"RECEIPT FAILED: {type(exc).__name__}: {exc}; outcome={outcome}; no fallback/replay", file=sys.stderr)
         return 1
-    return exit_code if outcome == "refused" else 0
+    return exit_code if outcome in ("refused", "uncertain") else 0
 
 
 def take_lease(lock: Path, owner: str) -> bool:
@@ -1034,7 +1132,7 @@ def apply(repo: Path, plan_arg: str | None, board_only: bool = False) -> int:
     if board_only:
         return apply_board_only(repo, decl, plan_path, plan, plan_bytes, plan_stat, lock)
     if any(isinstance(w, dict) and w.get("op") in RECOVERY_OPS for w in writes):
-        print("PLAN REFUSED: recovery requires --apply PLAN --board-only; " + PilotGuardedAdapter.refusal())
+        print("PLAN REFUSED: recovery requires --apply PLAN --board-only; " + "pilot_guarded_mutation_unavailable: recovery disabled; no ordinary fallback")
         return 4
     ident = (proj.get("ticket_provider") or {}).get("identifier") or ""
     owner = lease_owner(repo)
@@ -1085,7 +1183,7 @@ def apply(repo: Path, plan_arg: str | None, board_only: bool = False) -> int:
             return record(i, {}, "skip", "write is not an object")
         op = w.get("op")
         if op in RECOVERY_OPS:
-            return record(i, w, "refused", "recovery requires --board-only; " + PilotGuardedAdapter.refusal())
+            return record(i, w, "refused", "recovery requires --board-only; " + "pilot_guarded_mutation_unavailable: recovery disabled; no ordinary fallback")
         if op not in ALLOWED_OPS:
             return record(i, w, "skip", "op not allowed for the launch pass")
         bad = malformed(w)
