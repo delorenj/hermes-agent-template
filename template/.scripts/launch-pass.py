@@ -815,6 +815,22 @@ def write_receipt(repo: Path, owner: str, plan: dict, entries: list[dict], **ext
 
 
 PILOT_BRIDGE = HERE / "launch-pilot-refusal.mjs"
+# Schema membership for the pinned report, not a consumer capability engine.
+PILOT_CAPABILITY_NAMES = {
+    "guarantees": frozenset(("atomic_expected_revision", "atomic_human_hold_absence",
+                            "atomic_state_labels_comment", "bound_operation_identity",
+                            "lost_response_reconciliation", "commit_time_lease_fencing")),
+    "launch_guarantees": frozenset(("atomic_actor_scope", "atomic_expected_state", "atomic_expected_labels",
+                                   "atomic_expected_assignments", "atomic_comment_guard", "atomic_live_worker_absence",
+                                   "atomic_nonterminal", "atomic_hold_delta", "verified_resume_readback",
+                                   "atomic_final_unhold", "atomic_relation_endpoints", "atomic_relation_change",
+                                   "atomic_open_blocker_absence")),
+}
+
+
+def pilot_uncertain(result: dict) -> dict:
+    return {**result, "status": "uncertain", "mutation_attempted": None, "effects": "unknown",
+            "detail": "unsafe unexpected Pilot capability/identity/result; effects unknown; no replay/fallback"}
 
 
 def pilot_refusal(repo: Path, w: dict, observed: dict) -> dict:
@@ -882,35 +898,56 @@ def pilot_refusal(repo: Path, w: dict, observed: dict) -> dict:
         proc = subprocess.run(["node", str(PILOT_BRIDGE)], input=json.dumps(
             {"source": source, "cfg": binding, "proposal": proposal}),
             capture_output=True, text=True, cwd=repo, timeout=30)
-        if proc.returncode:
-            raise ValueError("owner bridge/source unavailable or identity mismatch")
+    except OSError:
+        result["detail"] = "pilot_guarded_mutation_unavailable: owner bridge unavailable; no fallback"
+        return result
+    except subprocess.SubprocessError:
+        return pilot_uncertain(result)
+    if proc.returncode and not proc.stdout.strip():
+        # The pinned helper refuses source drift/aliases before importing Pilot.
+        result["detail"] = "pilot_guarded_mutation_unavailable: owner bridge/source unavailable or identity mismatch; no fallback"
+        return result
+    # Once output exists, failure to validate it cannot establish zero effects.
+    # Keep both malformed raw output and any decoded report before validation.
+    result["pilot_stdout"] = proc.stdout
+    try:
         report = json.loads(proc.stdout)
-        if not isinstance(report, dict):
-            raise ValueError("malformed owner bridge report")
         result["pilot"] = report
+        if proc.returncode or not isinstance(report, dict):
+            raise ValueError("malformed owner bridge report")
         receipt = report.get("receipt")
-        caps = report.get("capabilities", {})
+        caps = report.get("capabilities")
         if (report.get("source") != {"commit": "b0f9dea8aa78bf0548f239af7f178f383748d722",
                                      "sha256": "f8d034c127fe615659550e96c4d19345a5bbfa5bdcbec4e7bef1a838410260b2"}
-                or not isinstance(caps, dict) or caps.get("execution") != "refusal_only"
-                or caps.get("deployment") != "unknown"
-                or any(v != "unknown" for k in ("guarantees", "launch_guarantees")
-                       for v in caps.get(k, {}).values())
-                or (proposal is not None and receipt is None)
+                or not isinstance(caps, dict) or caps.get("schema") != "pilot/protected-pm-capabilities@1"
+                or caps.get("provider") != binding["provider"] or caps.get("execution") != "refusal_only"
+                or caps.get("deployment") != "unknown"):
+            raise ValueError("unexpected Pilot capability/identity")
+        for namespace, names in PILOT_CAPABILITY_NAMES.items():
+            values = caps.get(namespace)
+            if not isinstance(values, dict) or set(values) != names:
+                raise ValueError("incomplete or malformed Pilot capability map")
+            if any(value != "unknown" for value in values.values()):
+                raise ValueError("unexpected Pilot capability status")
+        if ("receipt" not in report or (proposal is not None and receipt is None)
                 or (receipt is not None and not isinstance(receipt, dict))):
-            return {**result, "status": "uncertain", "mutation_attempted": None,
-                    "detail": "unsafe unexpected Pilot capability/identity/result; not success; no replay/fallback"}
-        if receipt is not None and not (receipt.get("ok") is False and receipt.get("refused") is True
+            raise ValueError("missing or malformed Pilot receipt")
+        if receipt is not None and not (
+                receipt.get("schema") == "pilot/protected-pm-receipt@1"
+                and receipt.get("provider") == binding["provider"]
+                and receipt.get("ok") is False and receipt.get("refused") is True
                 and receipt.get("attempted") is False and receipt.get("attempts") == []
                 and receipt.get("effects") == "none" and receipt.get("effects_scope") == "this_invocation_only"
                 and receipt.get("outcome") == "not_attempted" and receipt.get("prior_outcome") == "unknown"
                 and receipt.get("retry") == "do_not_send"
                 and receipt.get("code") in ("protected_pm_unavailable", "protected_pm_invalid_request")):
-            return {**result, "status": "uncertain", "mutation_attempted": None,
-                    "detail": "unsafe unexpected Pilot result; not success, no replay/fallback; prior outcome unknown"}
+            raise ValueError("unsafe unexpected Pilot result")
+        result.pop("pilot_stdout")  # decoded report is retained without duplicating valid output
         result["detail"] = "pilot_guarded_mutation_unavailable: " + (mismatch or (receipt or {}).get("code", "missing refusal receipt"))
-    except (OSError, ValueError, subprocess.SubprocessError):
-        result["detail"] = "pilot_guarded_mutation_unavailable: owner bridge/source unavailable or identity mismatch; no fallback"
+    except Exception:
+        # This boundary is deliberately conservative for every post-call parsing
+        # or validation failure; never downgrade it to a precondition refusal.
+        return pilot_uncertain(result)
     return result
 
 
@@ -1059,12 +1096,17 @@ def apply_board_only(repo: Path, decl: dict, plan_path: Path, plan: dict, plan_b
                     raise ValueError("lease lost/expired during precondition reads")
                 if reason:
                     entry["detail"] = reason
-                else:
-                    entry.update(pilot_refusal(repo, w, entry["observed"]))
-                    if entry["status"] == "uncertain":
-                        break  # unexpected result is unsafe: no subsequent constituent/replay
+                    continue
             except Exception as exc:
                 entry["detail"] = f"precondition refused: {type(exc).__name__}: {exc}"
+                continue
+            # Do not let dependency/result failures enter the precondition catch.
+            try:
+                entry.update(pilot_refusal(repo, w, entry["observed"]))
+            except Exception:
+                entry.update(pilot_uncertain(entry))
+            if entry["status"] == "uncertain":
+                break  # unexpected result is unsafe: no subsequent constituent/replay
         outcome = ("uncertain" if any(e["status"] == "uncertain" for e in entries)
                    else "refused" if entries else "skipped")
     except Exception as exc:

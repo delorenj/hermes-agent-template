@@ -193,6 +193,73 @@ def test_source_tampering_refuses_before_import(consumer, tmp_path):
     assert 'identity mismatch' in out.stdout and 'pilot' not in receipts(consumer)[0]['results'][0]
 
 
+@pytest.mark.parametrize('field,bad', [
+    ('guarantees', []), ('launch_guarantees', None), ('guarantees', 'malformed'),
+    ('guarantees', {}), ('launch_guarantees', {}), ('schema', 'wrong-schema'),
+])
+@pytest.mark.parametrize('applied', [False, True])
+def test_malformed_capability_report_is_uncertain_and_stops(consumer, field, bad, applied):
+    w = proposal(consumer)
+    helper = consumer.role / '.scripts/launch-pilot-refusal.mjs'
+    helper.write_text(helper.read_text().replace(
+        'capabilities, receipt }',
+        'capabilities: {...capabilities, ' + field + ': ' + json.dumps(bad) + '}, receipt: ' +
+        ("{...receipt, ok:true, attempted:true, outcome:'applied'}" if applied else 'receipt') + ' }') +
+        "\nimport fs from 'node:fs'; fs.appendFileSync(process.env.PX_SHIM_STATE + '/helper-calls', 'called\\n');\n")
+    out = run_board(consumer, [w, w], LAUNCH_PASS_MAX='2')
+    assert out.returncode == 4, out.stdout + out.stderr
+    rec = receipts(consumer)[0]
+    assert rec['outcome'] == 'uncertain' and rec['lease_released'] is True
+    assert len(rec['results']) == 1
+    entry = rec['results'][0]
+    assert entry['status'] == 'uncertain' and entry['mutation_attempted'] is None
+    assert entry['effects'] == 'unknown' and entry['prior_outcome'] == 'unknown'
+    assert entry['pilot']['source']['commit'] == PILOT_COMMIT
+    assert entry['pilot']['capabilities'][field] == bad
+    assert entry['pilot']['receipt']['ok'] is applied
+    assert json.loads(entry['pilot_stdout']) == entry['pilot']
+    assert (consumer.state / 'helper-calls').read_text() == 'called\n'
+    assert 'effects unknown' in rec['atomicity'] and 'all board writes refused' not in rec['atomicity']
+    assert 'precondition refused' not in entry['detail']
+
+
+@pytest.mark.parametrize('expression', [
+    "({...capabilities, guarantees: undefined})",
+    "({...capabilities, guarantees: {...capabilities.guarantees, unexpected: 'unknown'}})",
+    "({...capabilities, launch_guarantees: Object.fromEntries(Object.entries(capabilities.launch_guarantees).slice(1))})",
+])
+def test_missing_or_unexpected_capability_names_stop(consumer, expression):
+    w = proposal(consumer)
+    helper = consumer.role / '.scripts/launch-pilot-refusal.mjs'
+    helper.write_text(helper.read_text().replace('capabilities, receipt }', f'capabilities: {expression}, receipt }}'))
+    assert run_board(consumer, [w, w]).returncode == 4
+    rec = receipts(consumer)[0]
+    assert rec['outcome'] == 'uncertain' and len(rec['results']) == 1
+    assert rec['results'][0]['effects'] == 'unknown'
+    assert rec['results'][0]['pilot']['source']['commit'] == PILOT_COMMIT
+
+
+@pytest.mark.parametrize('mode', ['invalid-json', 'nonobject', 'nonzero-report', 'bad-receipt-schema'])
+def test_post_helper_parse_or_validation_failure_never_becomes_precondition_refusal(consumer, mode):
+    w = proposal(consumer)
+    helper = consumer.role / '.scripts/launch-pilot-refusal.mjs'
+    text = helper.read_text()
+    if mode == 'invalid-json': text = "console.log('{invalid json');"
+    elif mode == 'nonobject': text = 'console.log(JSON.stringify([]));'
+    elif mode == 'nonzero-report': text += '\nprocess.exitCode = 1;\n'
+    else: text = text.replace('capabilities, receipt }', "capabilities, receipt: {...receipt, schema: []} }")
+    helper.write_text(text + "\nimport fs from 'node:fs'; fs.appendFileSync(process.env.PX_SHIM_STATE + '/helper-calls', 'called\\n');\n")
+    assert run_board(consumer, [w, w]).returncode == 4
+    rec = receipts(consumer)[0]
+    assert rec['outcome'] == 'uncertain' and len(rec['results']) == 1
+    entry = rec['results'][0]
+    assert entry['effects'] == 'unknown' and entry['mutation_attempted'] is None
+    assert entry['pilot_stdout']
+    if mode == 'nonobject': assert entry['pilot'] == []
+    elif mode != 'invalid-json': assert entry['pilot']['source']['commit'] == PILOT_COMMIT
+    assert (consumer.state / 'helper-calls').read_text() == 'called\n'
+
+
 @pytest.mark.parametrize('mode', ['supported', 'applied'])
 def test_spoofed_applied_helper_cannot_enable_success(consumer, mode):
     w = proposal(consumer)
