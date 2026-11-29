@@ -828,6 +828,17 @@ PILOT_CAPABILITY_NAMES = {
 }
 
 
+PILOT_DIAGNOSTIC_LIMIT = 65536
+
+
+def pilot_diagnostics(result: dict, stdout: bytes, stderr: bytes, returncode: int | None, *, timed_out=False):
+    for name, raw in (("stdout", stdout), ("stderr", stderr)):
+        result["pilot_" + name] = raw[:PILOT_DIAGNOSTIC_LIMIT].decode("utf-8", errors="replace")
+        result["pilot_" + name + "_truncated"] = len(raw) > PILOT_DIAGNOSTIC_LIMIT
+    result["pilot_returncode"] = returncode  # negative is a signal; None means unavailable
+    result["pilot_timed_out"] = timed_out
+
+
 def pilot_uncertain(result: dict) -> dict:
     return {**result, "status": "uncertain", "mutation_attempted": None, "effects": "unknown",
             "detail": "unsafe unexpected Pilot capability/identity/result; effects unknown; no replay/fallback"}
@@ -838,10 +849,10 @@ def pilot_refusal(repo: Path, w: dict, observed: dict) -> dict:
 
     The source selector only locates a byte-pinned offline export. It cannot enable
     writes. Ordinary CLI observations lack a native revision/complete ID mapping;
-    those requests receive capabilities plus an explicit incomplete refusal.
+    those requests receive an explicit pre-call incomplete refusal.
     """
     result: dict = {"detail": "pilot_guarded_mutation_unavailable: no verified Pilot source export; no board mutation attempted",
-                    "effects_scope": "this_invocation_only", "prior_outcome": "unknown"}
+                    "effects_scope": "this_invocation_only", "prior_outcome": "unknown", "effects": "none"}
     source = os.environ.get("LAUNCH_PILOT_SOURCE")
     if not source:
         return result
@@ -894,27 +905,36 @@ def pilot_refusal(repo: Path, w: dict, observed: dict) -> dict:
             mismatch = ""
         except (KeyError, TypeError, ValueError):
             proposal = None
+    if proposal is None:
+        result["detail"] = "pilot_guarded_mutation_unavailable: " + mismatch
+        return result  # incomplete intent/observation is refused before any child
+    request = json.dumps({"source": source, "cfg": binding, "proposal": proposal}).encode("utf-8")
     try:
-        proc = subprocess.run(["node", str(PILOT_BRIDGE)], input=json.dumps(
-            {"source": source, "cfg": binding, "proposal": proposal}),
-            capture_output=True, text=True, cwd=repo, timeout=30)
-    except OSError:
-        result["detail"] = "pilot_guarded_mutation_unavailable: owner bridge unavailable; no fallback"
+        child = subprocess.Popen(["node", str(PILOT_BRIDGE)], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=repo)
+    except OSError as exc:
+        # Popen construction failed: the helper executable never started.
+        result["detail"] = "pilot_guarded_mutation_unavailable: owner bridge spawn failed; no fallback"
+        result["pilot_spawn_error"] = type(exc).__name__
         return result
-    except subprocess.SubprocessError:
+    # No exception after successful spawn is evidence of no effects.
+    try:
+        stdout, stderr = child.communicate(request, timeout=30)
+    except Exception as exc:
+        child.kill()
+        stdout, stderr = child.communicate()
+        pilot_diagnostics(result, stdout, stderr, child.returncode,
+                          timed_out=isinstance(exc, subprocess.TimeoutExpired))
+        result["pilot_execution_error"] = type(exc).__name__
         return pilot_uncertain(result)
-    if proc.returncode and not proc.stdout.strip():
-        # The pinned helper refuses source drift/aliases before importing Pilot.
-        result["detail"] = "pilot_guarded_mutation_unavailable: owner bridge/source unavailable or identity mismatch; no fallback"
-        return result
-    # Once output exists, failure to validate it cannot establish zero effects.
-    # Keep both malformed raw output and any decoded report before validation.
-    result["pilot_stdout"] = proc.stdout
+    pilot_diagnostics(result, stdout, stderr, child.returncode)
     try:
-        report = json.loads(proc.stdout)
+        if result["pilot_stdout_truncated"] or result["pilot_stderr_truncated"]:
+            raise ValueError("oversized owner bridge output")
+        report = json.loads(stdout)
         result["pilot"] = report
-        if proc.returncode or not isinstance(report, dict):
-            raise ValueError("malformed owner bridge report")
+        if child.returncode or stderr.strip() or not isinstance(report, dict):
+            raise ValueError("unexpected owner bridge exit/output")
         receipt = report.get("receipt")
         caps = report.get("capabilities")
         if (report.get("source") != {"commit": "b0f9dea8aa78bf0548f239af7f178f383748d722",
@@ -929,9 +949,8 @@ def pilot_refusal(repo: Path, w: dict, observed: dict) -> dict:
                 raise ValueError("incomplete or malformed Pilot capability map")
             if any(value != "unknown" for value in values.values()):
                 raise ValueError("unexpected Pilot capability status")
-        if ("receipt" not in report or (proposal is not None and receipt is None)
-                or (receipt is not None and not isinstance(receipt, dict))):
-            raise ValueError("missing or malformed Pilot receipt")
+        if not isinstance(receipt, dict):
+            raise ValueError("missing or malformed Pilot refusal receipt")
         if receipt is not None and not (
                 receipt.get("schema") == "pilot/protected-pm-receipt@1"
                 and receipt.get("provider") == binding["provider"]

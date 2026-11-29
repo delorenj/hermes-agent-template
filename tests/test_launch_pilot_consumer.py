@@ -145,14 +145,14 @@ def test_timestamp_is_not_native_revision_and_clear_has_no_final_mapping(consume
     w['protected_proposal']['guards']['expected_revision'] = w['expected']['revision']
     (consumer.state / 'board.json').write_text(json.dumps(board))
     assert run_board(consumer, [w]).returncode == 4
-    assert receipts(consumer)[0]['results'][0]['pilot']['receipt'] is None
+    assert 'pilot' not in receipts(consumer)[0]['results'][0]
     w = recovery('clear-hold', expected={'lane': 'Backlog', 'holds': ['lifecycle:blocked'],
                                         'revision': w['expected']['revision']})
     board['tickets'][0].update(state_name='Backlog', state_group='backlog')
     (consumer.state / 'board.json').write_text(json.dumps(board))
     assert run_board(consumer, [w]).returncode == 4
     entry = receipts(consumer)[-1]['results'][0]
-    assert entry['pilot']['receipt'] is None and 'no safe Pilot constituent mapping' in entry['detail']
+    assert 'pilot' not in entry and 'no safe Pilot constituent mapping' in entry['detail']
 
 
 def test_recreated_cli_duplicates_do_not_adopt_prior_uncertain_effect(consumer):
@@ -185,12 +185,112 @@ try { await board.comment({id:'fixture-ticket'},'prior'); } catch(e) { if(e.mess
     assert (consumer.state / 'board.json').read_bytes() == before
 
 
-def test_source_tampering_refuses_before_import(consumer, tmp_path):
+def test_source_tampering_is_uncertain_without_validated_owner_refusal(consumer, tmp_path):
     root = tmp_path / 'tampered'; shutil.copytree(consumer.env['LAUNCH_PILOT_SOURCE'], root)
     (root / 'src/providers/protected-pm.js').write_text("throw Error('must never import');")
-    out = run_board(consumer, [proposal(consumer)], LAUNCH_PILOT_SOURCE=str(root))
+    w = proposal(consumer)
+    out = run_board(consumer, [w, w], LAUNCH_PILOT_SOURCE=str(root))
     assert out.returncode == 4
-    assert 'identity mismatch' in out.stdout and 'pilot' not in receipts(consumer)[0]['results'][0]
+    rec = receipts(consumer)[0]
+    assert rec['outcome'] == 'uncertain' and len(rec['results']) == 1
+    entry = rec['results'][0]
+    assert entry['mutation_attempted'] is None and entry['effects'] == 'unknown'
+    assert 'identity mismatch' in entry['pilot_stderr'] and 'pilot' not in entry
+    assert 'must never import' not in entry['pilot_stderr']
+
+
+@pytest.mark.parametrize('mode', ['drift', 'root-symlink', 'ancestor-symlink', 'module-symlink', 'module-hardlink'])
+def test_source_preimport_failures_remain_uncertain(consumer, tmp_path, mode):
+    w = proposal(consumer)
+    root = tmp_path / 'source'; shutil.copytree(consumer.env['LAUNCH_PILOT_SOURCE'], root)
+    source = root
+    module = root / 'src/providers/protected-pm.js'
+    if mode == 'drift': module.write_text(module.read_text() + '\n// private drift\n')
+    elif mode == 'root-symlink':
+        source = tmp_path / 'alias'; source.symlink_to(root, target_is_directory=True)
+    elif mode == 'ancestor-symlink':
+        alias = tmp_path / 'alias'; alias.symlink_to(tmp_path, target_is_directory=True); source = alias / 'source'
+    else:
+        original = tmp_path / 'module.js'; module.rename(original)
+        if mode == 'module-symlink': module.symlink_to(original)
+        else: module.hardlink_to(original)
+    assert run_board(consumer, [w, w], LAUNCH_PILOT_SOURCE=str(source)).returncode == 4
+    rec = receipts(consumer)[0]
+    assert rec['outcome'] == 'uncertain' and len(rec['results']) == 1
+    entry = rec['results'][0]
+    assert entry['effects'] == 'unknown' and entry['mutation_attempted'] is None
+    assert entry['pilot_returncode'] != 0 and entry['pilot_stderr']
+
+
+@pytest.mark.parametrize('mode', ['effect-empty-exit1', 'stderr-applied', 'signal', 'timeout',
+                                 'empty-exit0', 'invalid-json', 'oversized-stderr', 'invalid-utf8',
+                                 'null-receipt', 'refusal-with-stderr'])
+def test_every_unverified_child_outcome_is_uncertain_and_stops(consumer, mode):
+    w = proposal(consumer)
+    helper = consumer.role / '.scripts/launch-pilot-refusal.mjs'
+    prefix = "import fs from 'node:fs'; const state=process.env.PX_SHIM_STATE; fs.appendFileSync(state+'/helper-calls','called\\n');\n"
+    bodies = {
+        'effect-empty-exit1': "const p=state+'/board.json'; const b=JSON.parse(fs.readFileSync(p)); b.tickets[0].fixture_effect='applied'; fs.writeFileSync(p,JSON.stringify(b)); process.exitCode=1;",
+        'stderr-applied': "console.error(JSON.stringify({ok:true,attempted:true,outcome:'applied'})); process.exitCode=1;",
+        'signal': "process.kill(process.pid,'SIGTERM');",
+        'timeout': "console.log('partial stdout'); console.error('partial stderr'); setInterval(()=>{},1000);",
+        'empty-exit0': '', 'invalid-json': "console.log('{truncated');",
+        'oversized-stderr': "console.error('x'.repeat(70000));",
+        'invalid-utf8': "process.stdout.write(Buffer.from([0xff,0xfe]));",
+        'null-receipt': helper.read_text().replace('capabilities, receipt }', 'capabilities, receipt: null }'),
+        'refusal-with-stderr': helper.read_text() + "\nconsole.error('unexpected attempted:true applied');",
+    }
+    # Avoid duplicate fs imports in the real helper variants.
+    if mode in ('null-receipt', 'refusal-with-stderr'):
+        prefix = prefix.replace('import fs from', 'import markerfs from').replace('fs.appendFileSync', 'markerfs.appendFileSync')
+    helper.write_text(prefix + bodies[mode])
+    out = run_board(consumer, [w, w], LAUNCH_PASS_MAX='2')
+    assert out.returncode == 4, out.stdout + out.stderr
+    rec = receipts(consumer)[0]
+    assert rec['outcome'] == 'uncertain' and rec['lease_released'] is True
+    assert len(rec['results']) == 1
+    entry = rec['results'][0]
+    assert entry['mutation_attempted'] is None and entry['effects'] == 'unknown'
+    assert (consumer.state / 'helper-calls').read_text() == 'called\n'
+    assert 'all board writes refused' not in rec['atomicity']
+    assert len(entry['pilot_stdout']) <= 65536 and len(entry['pilot_stderr']) <= 65536
+    if mode == 'effect-empty-exit1':
+        assert json.loads((consumer.state / 'board.json').read_text())['tickets'][0]['fixture_effect'] == 'applied'
+        assert entry['pilot_returncode'] == 1 and entry['pilot_stdout'] == ''
+    elif mode == 'stderr-applied':
+        assert json.loads(entry['pilot_stderr'])['outcome'] == 'applied' and entry['pilot_returncode'] == 1
+    elif mode == 'signal': assert entry['pilot_returncode'] == -15
+    elif mode == 'timeout':
+        assert entry['pilot_timed_out'] is True and entry['pilot_returncode'] == -9
+        assert 'partial stdout' in entry['pilot_stdout'] and 'partial stderr' in entry['pilot_stderr']
+    elif mode == 'oversized-stderr': assert entry['pilot_stderr_truncated'] is True
+    elif mode == 'empty-exit0': assert entry['pilot_returncode'] == 0 and entry['pilot_stdout'] == ''
+    elif mode == 'invalid-utf8': assert '\ufffd' in entry['pilot_stdout']
+    elif mode == 'refusal-with-stderr': assert entry['pilot']['receipt']['attempted'] is False
+
+
+def test_spawn_failure_is_pre_call_refusal(consumer):
+    w = proposal(consumer)
+    shim = Path(consumer.env['PATH'].split(os.pathsep)[0]) / 'node'
+    shim.unlink()
+    shim.write_text('#!/no/such/fixture-interpreter\n')
+    shim.chmod(0o755)
+    assert run_board(consumer, [w], PATH=str(shim.parent)).returncode == 4
+    entry = receipts(consumer)[0]['results'][0]
+    assert entry['mutation_attempted'] is False and entry['effects'] == 'none'
+    assert entry['pilot_spawn_error'] == 'FileNotFoundError' and 'pilot_returncode' not in entry
+
+
+@pytest.mark.parametrize('missing', ['revision', 'labels'])
+def test_incomplete_observation_stops_before_child(consumer, missing):
+    w = proposal(consumer)
+    board = json.loads((consumer.state / 'board.json').read_text())
+    board['tickets'][0].pop(missing)
+    (consumer.state / 'board.json').write_text(json.dumps(board))
+    (consumer.role / '.scripts/launch-pilot-refusal.mjs').write_text("throw Error('child must not start');")
+    assert run_board(consumer, [w]).returncode == 4
+    entry = receipts(consumer)[0]['results'][0]
+    assert entry['mutation_attempted'] is False and 'pilot_returncode' not in entry
 
 
 @pytest.mark.parametrize('field,bad', [
@@ -340,10 +440,12 @@ def test_owner_api_comment_lease_and_invalid_grammar(consumer, mode):
     else:
         w['protected_proposal']['actor']['unexpected'] = 'invalid'
     out = run_board(consumer, [w]); assert out.returncode == 4
-    rec = receipts(consumer)[0]['results'][0]['pilot']['receipt']
+    entry = receipts(consumer)[0]['results'][0]
     if mode == 'incomplete':
-        assert rec is None
-    elif mode == 'invalid-grammar':
+        assert 'pilot' not in entry and entry['mutation_attempted'] is False
+        return
+    rec = entry['pilot']['receipt']
+    if mode == 'invalid-grammar':
         assert rec['code'] == 'protected_pm_invalid_request' and rec['operation'] is None
         assert rec['required_capabilities'] == []
     else:

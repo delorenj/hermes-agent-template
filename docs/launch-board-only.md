@@ -26,12 +26,14 @@ write only its own local lease, no-clobber plan archive and receipt. It never lo
 `launch-dashboard.py`, calls the renderer/publisher, updates dashboard data/cards,
 writes a roadmap, runs `launch-pass.repo-monitor`, or touches product/runtime services.
 Empty plans have a skipped receipt and no provider call. All mutation requests end in
-refusal, leaving ticket holds, triage, labels and assignments unchanged. Non-launch
-modes remain inert. Receipts contain private evidence; do not publish them by default.
+refusal or uncertainty, never authorized sending. An unverified child execution cannot
+establish that ticket data is unchanged. Non-launch modes remain inert. Receipts contain
+private evidence; do not publish them by default.
 
 Exit codes: 0 = skipped/no board mutation; 1 = unreadable plan or receipt IO failure;
 2 = usage/incompatible plan; 3 = foreign lease contention (plan kept);
-4 = board-only precondition/dependency/archive refusal. A zero exit never proves recovery.
+4 = board-only precondition/dependency/archive refusal **or uncertain child outcome**.
+A zero exit never proves recovery.
 Normal apply retains its historical exit behavior; its `ok` entry means subprocess
 exit only, and the overall receipt says legacy-unverified, partial or uncertain.
 
@@ -109,8 +111,10 @@ Pilot identity is `b0f9dea8aa78bf0548f239af7f178f383748d722` (PX-35).
 Before import, all 70 files under `src/`, `schemas/` and `package.json` are checked:
 SHA256 of sorted `path + NUL + file-SHA256 + LF` records must be
 `f8d034c127fe615659550e96c4d19345a5bbfa5bdcbec4e7bef1a838410260b2`.
-Symlink/multilink exports refuse. This pins local source identity, not deployment
-attestation, and is not a defense against a malicious filesystem owner racing imports.
+Symlink/multilink exports fail before owner import. The writer nevertheless records
+these child failures as **uncertain**: an exit code is not authenticated no-effects
+proof. This pins local source identity, not deployment attestation, and is not a defense
+against a malicious filesystem owner racing imports.
 No Pilot source is copied into the template or changed.
 
 For reviewed **private fixtures only**, optional per-write `protected_proposal` carries
@@ -120,8 +124,15 @@ and assignments, and a separate opaque native `revision`. Missing arrays do not 
 empty; ordinary `updated_at` is only a stale-plan comparator, never provider CAS.
 Actor IDs and eligibility assertions remain unverified proposal data. No native ID,
 actor, revision or complete snapshot is derived from a name or plan expectation.
-The ordinary Pilot read surface does not supply all that metadata today: normal plans
-receive a capabilities report and an explicit incomplete-observation refusal.
+The ordinary Pilot read surface does not supply all that metadata today: incomplete
+plans refuse **before spawning the helper**, with zero invocation effects and no invented
+owner report. After a helper starts, only its positively validated, identity-pinned
+refusal receipt can establish this invocation's no-effects result. Nonzero/empty exits,
+signals, timeouts, truncated/invalid output, stderr-only reports or conflicting stderr
+remain uncertain (`mutation_attempted: null`, `effects: unknown`) and stop the pass before
+the next request. Receipts preserve stdout/stderr (each capped at 65,536 bytes with
+truncation flags), exit/signal status and timeout status. Spawn failure alone may refuse
+before execution. No diagnostic or retry heuristic enables sending.
 
 Only `launch_hold`, `launch_resume` and `launch_comment` are integrated as refusal
 proposals. Other operations have **no safe mapping** here. In particular generic
