@@ -128,7 +128,10 @@ A render reports a gap for each of the following:
    closed: the ref must be a ticket on this board, the board must have been read, and the ticket must
    not be cancelled. Otherwise the gap stays and says why. A `publish` item for the same marketplace
    takes precedence over a delegation. A delegated ticket that is still labelled waiting on Jarad is a
-   waiting gap that names the contradiction: drop the stale label, or add the step that is really his.
+   waiting gap that names the contradiction, in any open lane: drop the stale label, or add the step
+   that is really his. A Done delegated ticket holds, like an `agent` requirement whose ticket is Done:
+   close it only when the store reads back as published. A `publish_delegated` that is not a map is
+   ignored, and the publish gap says so.
 4. **An item that breaks a rule** (the table above).
 
 Gaps are not errors: the page still renders. But it says "incomplete" and names each gap, and the

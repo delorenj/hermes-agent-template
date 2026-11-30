@@ -484,6 +484,31 @@ def test_a_delegated_ticket_labelled_waiting_on_the_owner_is_named_as_a_contradi
     assert any(t["ref"] == "EARS-4" for t in model["agent_work"])
 
 
+def test_a_delegated_ticket_in_progress_waiting_on_the_owner_is_still_a_gap(dash, tmp_path):
+    data = full_data()
+    data["items"] = []
+    board = json.loads((dash.state / "board.json").read_text())
+    dash.set_board(board["tickets"] + [ticket(9, "In Progress", labels=["lifecycle:human"], name="Roll out to production")])
+    delegate(dash, ref="EARS-9")  # not on the cut line and not in Todo: the delegation itself makes it count
+    html, model = render(dash, data, tmp_path)
+    waiting = [g["text"] for g in model["gaps"] if g["kind"] == "waiting" and g["id"] == "EARS-9"]
+    assert len(waiting) == 1 and "carries the delegated publish press" in waiting[0]
+    assert "Complete: every barrier" not in html
+
+
+def test_a_malformed_delegation_says_so_in_the_publish_gap(dash, tmp_path):
+    data = full_data()
+    data["items"] = []
+    (dash.root / ".launch.yaml").write_text(DASH_DECL + "publish_delegated:\n  - EARS-2\n")
+    _, model = render(dash, data, tmp_path)
+    gaps = [g["text"] for g in model["gaps"] if g["kind"] == "publish"]
+    assert len(gaps) == 1 and "is not a map" in gaps[0]
+    write_data(dash, data)
+    delegate(dash, ref="EARS-99")
+    out = dash_run(dash, "--brief")
+    assert "does not hold (EARS-99 is not on the board)" in out.stdout and "never add a publish step" not in out.stdout
+
+
 def test_a_publish_item_still_wins_over_a_delegation(dash, tmp_path):
     delegate(dash, ref="EARS-99")  # a broken delegation is ignored when the owner's own publish card exists
     _, model = render(dash, full_data(), tmp_path)
