@@ -502,6 +502,10 @@ def test_an_agent_requirement_records_a_held_ticket_as_agent_work_without_relabe
     assert any(t["ref"] == "EARS-4" and t["owned"] for t in model["agent_work"])
     row = next(r for r in model["requirements"] if r["id"] == "gp.create-app")
     assert row["state"] == "agent", "recording the agent path never marks the requirement met"
+    data["items"].append(good(id="pick-price", order=20, kind="decision", refs=["EARS-4"], covers=[]))
+    html, model = render(dash, data, tmp_path)
+    row = next(t for t in model["agent_work"] if t["ref"] == "EARS-4")
+    assert not row["owned"] and "agent-owned, hold label kept" not in html and "waiting on you" in html, "a step for the ticket keeps it waiting on Jarad"
     assert 'data-ref="EARS-4"' in html
 
 
