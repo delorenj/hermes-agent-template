@@ -160,7 +160,13 @@ monitor prints one fixed line and a fire costs 0 tokens.
 
 Polish reuses the launch machinery with these deltas: the monitor adds a
 `qa-slot` line (the UTC minute floored to `POLISH_SLOT_MINUTES`, default 15) so
-every fire wakes the agent, and a `polish-metrics proposed=N implemented=M
+every fire wakes the agent. Under Hermes the driver paces it: when the base cadence
+would overrun the job's cron admission limits (`policy_from_config`: token cap
+and run cap over a rolling day, priced at the job's recent completed runs), the
+slot widens in whole base slots, is held in `runtime/qa-pace.json`, and the
+monitor prints only `launch-mode`, `declaration` and `qa-slot <ts> paced`, so
+nothing else wakes the agent inside the slot. The brief keeps the full snapshot,
+and a `polish-metrics proposed=N implemented=M
 cycles=K` line fed by the ledger `runtime/polish-metrics.json` — the single
 source for the status line: proposed = improvements proposed, implemented =
 proposed refs now in the completed state group (refreshed whenever a pass reads

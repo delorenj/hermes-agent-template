@@ -162,6 +162,8 @@ class Repo:
         self.env.pop("LAUNCH_PASS_MAX", None)
         self.env.pop("LAUNCH_PASS_NOW", None)
         self.env.pop("POLISH_SLOT_MINUTES", None)
+        self.env.pop("HERMES_HOME", None)
+        self.env.pop("HERMES_REAL_HOME", None)
 
     def set_board(self, tickets):
         (self.state / "board.json").write_text(json.dumps({"board": "EARS", "tickets": tickets}))
@@ -791,6 +793,130 @@ def test_polish_qa_slot_changes_across_slots_so_every_fire_wakes(tmp_path, monke
     assert nxt != base and "qa-slot 2026-11-27T10:15Z" in nxt
     five = r.run("--monitor", LAUNCH_PASS_NOW="2026-11-27T10:07:30+00:00", POLISH_SLOT_MINUTES="5").stdout
     assert "qa-slot 2026-11-27T10:05Z" in five, "POLISH_SLOT_MINUTES overrides the slot width"
+
+
+def hermes_home(tmp_path, r, *, cap=10_000_000, runs=(), job=None, config=None, wrapper_points_here=True,
+                ts="2026-11-27T09:30:00+00:00"):
+    """A Hermes profile home whose launch-monitor.sh wrapper runs the repo's driver (as flume writes it)."""
+    home = tmp_path / "hermes-home"
+    (home / "cron").mkdir(parents=True, exist_ok=True)
+    (home / "scripts").mkdir(exist_ok=True)
+    target = (r.role / ".scripts" / "launch-pass.py").resolve() if wrapper_points_here else "/elsewhere/launch-pass.py"
+    (home / "scripts" / "launch-monitor.sh").write_text(f"#!/usr/bin/env bash\nexec python3 {target} --monitor\n")
+    (home / "scripts" / "other.sh").write_text("#!/usr/bin/env bash\necho other\n")
+    job = {"id": "pass1", "monitor_script": "launch-monitor.sh", "economics": {"max_iterations": 20}, **(job or {})}
+    (home / "cron" / "jobs.json").write_text(json.dumps({"jobs": [{"id": "other", "monitor_script": "other.sh"}, job]}))
+    (home / "config.yaml").write_text(config if config is not None else (
+        "plugins:\n  x:\n    max_daily_tokens: 1000\n"  # an unrelated section never sets the cron cap
+        f"cron:\n  wrap_response: true\n  economics:\n    max_daily_runs: 96\n    max_daily_tokens: {cap}\n"
+        "kanban:\n  failure_limit: 2\n"))
+    audit = [{"job_id": "other", "status": "completed", "total_tokens": 9_000_000, "ts": ts}]
+    audit += [{"job_id": "pass1", "status": "completed", "total_tokens": t, "ts": ts} for t in runs]
+    audit += [{"job_id": "pass1", "status": "skipped", "total_tokens": 0, "ts": ts}, "not json"]
+    (home / "cron" / "usage_audit.jsonl").write_text(
+        "\n".join(a if isinstance(a, str) else json.dumps(a) for a in audit) + "\n")
+    return home
+
+
+def add_run(home, tokens, ts):
+    with (home / "cron" / "usage_audit.jsonl").open("a") as f:
+        f.write(json.dumps({"job_id": "pass1", "status": "completed", "total_tokens": tokens, "ts": ts}) + "\n")
+
+
+def test_polish_paced_slot_is_a_gate_board_ledger_and_cost_churn_cannot_reopen(tmp_path, monkeypatch):
+    r = polish_repo(tmp_path, monkeypatch)
+    # ~500k a cycle against a 10M cap at 80%: 16 cycles fit, 1440/(16*15) = 6 base slots = 90 minutes.
+    home = hermes_home(tmp_path, r, runs=[400_000, 600_000, 500_000])
+    fire = lambda t: r.run("--monitor", LAUNCH_PASS_NOW=t, HERMES_HOME=str(home))
+    first = fire("2026-11-27T10:07:30+00:00")
+    assert first.returncode == 0, first.stderr
+    assert first.stdout.splitlines() == ["launch-mode: polish", first.stdout.splitlines()[1], "qa-slot 2026-11-27T10:00Z paced"]
+    # A pass applied in the slot: the ledger moves, the board moves, and a cheap run lands (average drops).
+    write_ledger(r, cycles=7, proposed=[])
+    r.set_board([ticket(2, "Todo", labels=["polish"]), ticket(9, "Backlog")])
+    add_run(home, 30_000, "2026-11-27T10:12:00+00:00")
+    assert fire("2026-11-27T10:22:30+00:00").stdout == first.stdout, "nothing inside a paced slot wakes the agent"
+    assert fire("2026-11-27T11:28:59+00:00").stdout == first.stdout
+    nxt = fire("2026-11-27T11:29:30+00:00").stdout  # a fire just early still opens the 11:30 slot
+    assert "qa-slot 2026-11-27T11:30Z paced" in nxt.splitlines()
+    brief = r.run("--brief", LAUNCH_PASS_NOW="2026-11-27T11:31:00+00:00", HERMES_HOME=str(home)).stdout
+    assert "polish-metrics proposed=0 implemented=0 cycles=7" in brief and "EARS-9|" in brief, "the brief keeps the full snapshot"
+
+
+def test_polish_unpaced_when_the_base_cadence_fits_or_nothing_is_readable(tmp_path, monkeypatch):
+    r = polish_repo(tmp_path, monkeypatch)
+    at = "2026-11-27T10:07:30+00:00"
+    cases = {
+        "cheap": dict(runs=[50_000] * 4, job={"economics": {"max_daily_runs": 0}}),
+        "no-history": dict(runs=[], job={"economics": {"max_daily_runs": 0}}),
+        "other-repo": dict(runs=[900_000] * 3, wrapper_points_here=False),
+        "disabled": dict(runs=[900_000] * 3, job={"economics": {"enabled": False}}),
+        "token-cap-off": dict(runs=[900_000] * 3, job={"economics": {"max_daily_tokens": 0, "max_daily_runs": 0}}),
+        "huge": dict(runs=[10 ** 400], config="cron:\n  economics:\n    max_daily_runs: 0\n    max_daily_tokens: " + "9" * 400 + "\n"),
+        "bad-jobs": dict(runs=[900_000] * 3),
+    }
+    for name, kw in cases.items():
+        home = hermes_home(tmp_path / name, r, **kw)
+        if name == "bad-jobs":
+            (home / "cron" / "jobs.json").write_text('["not", "a", "job"]')
+        out = r.run("--monitor", LAUNCH_PASS_NOW=at, HERMES_HOME=str(home))
+        assert out.returncode == 0, (name, out.stderr)
+        assert "qa-slot 2026-11-27T10:00Z" in out.stdout.splitlines() and "paced" not in out.stdout, name
+        assert not (r.role / "runtime" / "qa-pace.json").exists(), name
+    missing = r.run("--monitor", LAUNCH_PASS_NOW=at, HERMES_HOME=str(tmp_path / "absent"))
+    assert missing.returncode == 0 and "qa-slot 2026-11-27T10:00Z" in missing.stdout.splitlines()
+
+
+def test_polish_pace_state_failures_fall_back_without_waking_every_fire(tmp_path, monkeypatch):
+    r = polish_repo(tmp_path, monkeypatch)
+    home = hermes_home(tmp_path, r, runs=[500_000] * 3)  # 90m
+    state = r.role / "runtime" / "qa-pace.json"
+    fire = lambda t: r.run("--monitor", LAUNCH_PASS_NOW=t, HERMES_HOME=str(home)).stdout
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text("{corrupt")
+    assert "qa-slot 2026-11-27T10:00Z paced" in fire("2026-11-27T10:07:30+00:00"), "corrupt state reopens cleanly"
+    state.write_text(json.dumps({"start": "2026-11-27T10:00:00+00:00", "until": "9999-01-01T00:00:00+00:00", "width": 90, "base": 15}))
+    assert "qa-slot 2026-11-27T11:30Z paced" in fire("2026-11-27T11:31:00+00:00"), "an insane hold is ignored"
+    state.unlink()
+    state.mkdir()  # unwritable: a stateless 90m epoch grid, not a new slot every fire
+    a, b = fire("2026-11-27T09:01:00+00:00"), fire("2026-11-27T10:29:00+00:00")
+    assert a == b and "qa-slot 2026-11-27T09:00Z paced" in a
+    assert "qa-slot 2026-11-27T10:30Z paced" in fire("2026-11-27T10:30:00+00:00")
+
+
+def test_polish_pace_mirrors_hermes_policy_precedence(tmp_path, monkeypatch):
+    r = polish_repo(tmp_path, monkeypatch)
+    at = "2026-11-27T10:07:30+00:00"
+    def width(name, **kw):
+        home = hermes_home(tmp_path / name, r, **kw)
+        r.run("--monitor", LAUNCH_PASS_NOW=at, HERMES_HOME=str(home))
+        held = json.loads((r.role / "runtime" / "qa-pace.json").read_text())
+        (r.role / "runtime" / "qa-pace.json").unlink()
+        return held["width"]
+    # Job cap 2M (float, as YAML/JSON may carry it) at 500k: 3 cycles -> 480m.
+    assert width("job-float", runs=[500_000] * 3, job={"economics": {"max_daily_tokens": 2_000_000.0}}) == 480
+    # `economics` empty -> Hermes falls to `budget`.
+    assert width("budget", runs=[500_000] * 3, job={"economics": {}, "budget": {"max_daily_tokens": 2_000_000}}) == 480
+    # No cron.economics in config: DEFAULT_POLICY (1M tokens, 24 runs) still binds; 1M*0.8/500k = 1 cycle a day.
+    assert width("default", runs=[500_000] * 3, config="cron:\n  wrap_response: true\n") == 1440
+    # YAML 1.1 underscores parse as the number, not its first digits.
+    assert width("underscore", runs=[500_000] * 3, config="cron:\n  economics:\n    max_daily_tokens: 10_000_000\n    max_daily_runs: 96\n") == 90
+    # The run cap binds when tokens do not: 24 runs a day at 80% -> 19 -> 1440/(19*15) -> 6 slots = 90m.
+    assert width("runs", runs=[1_000] * 3, job={"economics": {"max_daily_runs": 24}}) == 90
+
+
+def test_polish_pace_prices_the_rolling_day_with_a_sample_fallback(tmp_path, monkeypatch):
+    r = polish_repo(tmp_path, monkeypatch)
+    at = "2026-11-27T10:07:30+00:00"
+    home = hermes_home(tmp_path, r, runs=[2_000_000] * 10, ts="2026-11-20T00:00:00+00:00")  # a week old
+    for t in ("2026-11-27T08:00:00+00:00", "2026-11-27T08:15:00+00:00", "2026-11-27T08:30:00+00:00"):
+        add_run(home, 500_000, t)
+    r.run("--monitor", LAUNCH_PASS_NOW=at, HERMES_HOME=str(home))
+    assert json.loads((r.role / "runtime" / "qa-pace.json").read_text())["width"] == 90, "today's runs price the cycle"
+    (r.role / "runtime" / "qa-pace.json").unlink()
+    stale = hermes_home(tmp_path / "stale", r, runs=[500_000] * 12, ts="2026-11-20T00:00:00+00:00")
+    r.run("--monitor", LAUNCH_PASS_NOW=at, HERMES_HOME=str(stale))
+    assert json.loads((r.role / "runtime" / "qa-pace.json").read_text())["width"] == 90, "an empty day falls back to the last runs"
 
 
 def test_polish_monitor_refreshes_implemented_from_the_board(tmp_path, monkeypatch):
