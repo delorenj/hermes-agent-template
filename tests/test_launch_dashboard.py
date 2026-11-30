@@ -467,7 +467,11 @@ def test_a_delegation_on_a_cancelled_ticket_or_an_unread_board_is_still_a_gap(da
     delegate(dash, ref="EARS-8")
     _, model = render(dash, data, tmp_path)
     gaps = [g["text"] for g in model["gaps"] if g["kind"] == "publish"]
-    assert len(gaps) == 1 and ("EARS-8 is cancelled" in gaps[0] or "EARS-8 is not on the board" in gaps[0]), gaps
+    assert len(gaps) == 1 and "EARS-8 is cancelled" in gaps[0], gaps
+    delegate(dash, ref="EARS-7")  # EARS-7 is Done: a closed ticket carries no press
+    _, model = render(dash, data, tmp_path)
+    gaps = [g["text"] for g in model["gaps"] if g["kind"] == "publish"]
+    assert len(gaps) == 1 and "EARS-7 is closed" in gaps[0], gaps
     mod = load_mod(dash)
     unread = type("B", (), {"ok": False, "known": lambda self, r: True, "group": lambda self, r: "started"})()
     assert "could not be read" in mod.delegation_problem("EARS-2", unread, {"EARS"})
@@ -482,6 +486,9 @@ def test_a_delegated_ticket_keeps_its_hold_label_and_raises_no_false_waiting_gap
     row = next(t for t in model["agent_work"] if t["ref"] == "EARS-4")
     assert row["owned"] and "lifecycle:needs-input" in row["labels"]
     assert "agent-owned, hold label kept" in html
+    write_data(dash, data)
+    out = dash_run(dash, "--brief")
+    assert "keep an owner hold label" in out.stdout and "EARS-4 (lifecycle:needs-input)" in out.stdout
 
 
 def test_an_agent_requirement_records_a_held_ticket_as_agent_work_without_relabelling(dash, tmp_path):

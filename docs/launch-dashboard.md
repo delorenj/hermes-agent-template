@@ -131,8 +131,9 @@ A render reports a gap for each of the following:
    delegation in the declaration. A delegation closes this gap only while it holds, and it fails
    closed: the ref must be a ticket on this board, the board must have been read, and the ticket must
    not be cancelled. Otherwise the gap stays and says why. A `publish` item for the same marketplace
-   takes precedence over a delegation. A Done delegated ticket holds, like an `agent` requirement whose ticket is Done:
-   close it only when the store reads back as published. A `publish_delegated` that is not a map is
+   takes precedence over a delegation. A delegated ticket must be open: a Done one carries nothing, so the
+   gap returns until the press moves to an open ticket. Publication itself is proven by the store read-back,
+   never by a closed ticket. A `publish_delegated` that is not a map is
    ignored, and the publish gap says so.
 4. **An item that breaks a rule** (the table above).
 
