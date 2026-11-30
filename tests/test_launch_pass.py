@@ -1033,3 +1033,18 @@ def test_polish_repo_monitor_lines_still_ride_the_snapshot(tmp_path, monkeypatch
     _repo_monitor(r, "echo 'qa harness green'")
     lines = r.run("--monitor", LAUNCH_PASS_NOW="2026-11-27T10:07:30+00:00").stdout.splitlines()
     assert lines[0] == "launch-mode: polish" and lines[-1] == "repo|qa harness green"
+
+
+def test_brief_lists_agent_tax_tickets_in_both_modes(tmp_path, monkeypatch):
+    r = polish_repo(tmp_path, monkeypatch, tickets=[
+        ticket(2, "Backlog", labels=["agent-tax", "ci"], name="Native gate fails fast when a worktree lacks staged assets"),
+        ticket(3, "Todo"),
+    ])
+    out = r.run("--brief").stdout
+    assert "# Agent-tax tickets (1)" in out and "Todo top-up takes these first" in out
+    assert "Native gate fails fast when a worktree lacks staged assets" in out
+
+
+def test_brief_without_agent_tax_tickets_has_no_section(tmp_path, monkeypatch):
+    r = polish_repo(tmp_path, monkeypatch, tickets=[ticket(3, "Todo")])
+    assert "# Agent-tax tickets" not in r.run("--brief").stdout

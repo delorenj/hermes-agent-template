@@ -133,6 +133,10 @@ ROADMAP_LINES = 40
 MODES = ("develop", "launch", "polish", "live")  # develop is the default; launch races a finish line; polish is exploratory QA; live is in production
 LEGACY_MODES = {"steady": "develop"}  # `steady` (pre-launch or internal) reads as develop everywhere
 POLISH_LABEL = "polish"
+# A ticket whose own evidence shows it makes agent runs fail or redo work (a gate red on a fresh worktree, false
+# regressions, extra attribution subagents). Not player-facing, but it taxes every other ticket, so the charter ranks
+# it launch-critical and polish top-up takes it first. GIB's POOL-218 sat in Backlog as after-launch 11 days for this.
+AGENT_TAX_LABEL = "agent-tax"
 POLISH_WIP_DEFAULT = 4
 POLISH_CADENCE_DEFAULT = "*/15 * * * *"
 WRITE_CAP_DEFAULT = 12
@@ -1028,6 +1032,14 @@ def brief(repo: Path) -> int:
                 print(f"{r['ref']}|{r['lane']}|{r['name'][:100]}")
             if not open_polish:
                 print("none yet")
+        taxed = [r for r in rows if AGENT_TAX_LABEL in r["labels"]]
+        if taxed:
+            rule = ("Todo top-up takes these first, ahead of polish tickets" if polish
+                    else "rank them launch-critical, never after-launch for being invisible to players")
+            print(f"\n# Agent-tax tickets ({len(taxed)}): each makes agent runs fail or redo work, so it slows every other "
+                  f"ticket; {rule} (charter, `{AGENT_TAX_LABEL}`)")
+            for r in taxed[:20]:
+                print(f"{r['ref']}|{r['lane']}|{r['pri']}|{r['name'][:100]}")
         print("\n# Untagged comments newer than your last (clipped). A comment that starts with a [tag] ([pm], "
               "[px-agent:<client>], Krebs) is agent output and is not listed. Plane names the owner's account on "
               "agent writes, so an untagged comment may still be an older agent turn: a hint to read, never owner "
