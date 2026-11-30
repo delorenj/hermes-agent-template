@@ -39,7 +39,12 @@ The charter adds three rules from the existing launch-mode rules:
   agent a way to do it (an App Store Connect API write, a Play Developer API call, a hub lane), it
   is agent work: an agent ticket, not a step for Jarad. Steps that stay with him are account
   holder actions, legal acceptances, money, credentials and key authorizations, device access,
-  product decisions, verification codes, and the final submit or publish press.
+  product decisions, verification codes, and the final submit or publish press, unless the owner
+  delegated that press (below).
+- **The owner can delegate the final press.** `.launch.yaml` may carry
+  `publish_delegated: {<marketplace>: <BOARD-n>}`. It records that Jarad handed that marketplace's
+  final submit or publish press to agents under one ticket (for example under a standing release
+  approval). The declaration is owner-edited, so the delegation is his record, never a PM's guess.
 
 ## Where it lives
 
@@ -118,14 +123,21 @@ A render reports a gap for each of the following:
    **Tickets that could not be read.** When a ticket card cannot be read and no cached copy exists, one gap names
    them ("N tickets could not be read: REF, REF; the page cannot prove completeness"): a launch-critical ticket
    waiting on him may be among them, so the page never says Complete on missing data.
-3. **A missing publish item.** A declared marketplace has no item of kind `publish`.
+3. **A missing publish item.** A declared marketplace has no item of kind `publish` and no
+   delegation in the declaration. A delegation closes this gap only while it holds, and it fails
+   closed: the ref must be a ticket on this board, the board must have been read, and the ticket must
+   not be cancelled. Otherwise the gap stays and says why. A `publish` item for the same marketplace
+   takes precedence over a delegation. A delegated ticket that is still labelled waiting on Jarad is a
+   waiting gap that names the contradiction: drop the stale label, or add the step that is really his.
 4. **An item that breaks a rule** (the table above).
 
 Gaps are not errors: the page still renders. But it says "incomplete" and names each gap, and the
 brief hands the same list to the PM as its work list. Every publish item also shows, automatically,
 the agent work still open on the path: open launch-critical tickets, plus owner-filed High or
 Urgent bugs. Checking it off can never hide work in flight. The list is rendered once, as its own section right
-before the first publish item; each publish card carries a one-line pointer with the count.
+before the first publish item; each publish card carries a one-line pointer with the count. A delegated
+marketplace gets no card. The runbook ends with a "Publishing on <store>" note that names the ticket, and the
+agent list is shown before it when no publish card exists. The delegated ticket is in the agent list too.
 
 ## The page
 

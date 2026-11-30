@@ -431,6 +431,65 @@ def test_a_marketplace_with_no_publish_item_is_a_gap(dash, tmp_path):
     assert [g["id"] for g in model["gaps"] if g["kind"] == "publish"] == ["app_store"]
 
 
+def delegate(r, mp="google_play", ref="EARS-4"):
+    (r.root / ".launch.yaml").write_text(DASH_DECL + f"publish_delegated:\n  {mp}: {ref}\n")
+
+
+def test_a_delegated_publish_press_closes_the_publish_gap_without_a_card_for_the_owner(dash, tmp_path):
+    data = full_data()
+    data["items"] = []
+    delegate(dash, ref="EARS-2")
+    html, model = render(dash, data, tmp_path)
+    assert not [g for g in model["gaps"] if g["kind"] == "publish"]
+    assert model["publish_delegated"] == [{"marketplace": "google_play", "ref": "EARS-2", "problem": ""}]
+    assert "Publishing on Google Play" in html and "It is not a step for you" in html and 'data-ref="EARS-2"' in html
+    assert html.count("Agent work still open") == 1, "the agent list still shows when no publish card exists"
+    write_data(dash, data)
+    out = dash_run(dash, "--brief")
+    assert "Publish press delegated to agents" in out.stdout and "google_play -> EARS-2" in out.stdout
+
+
+@pytest.mark.parametrize("ref,why", [("EARS-99", "is not on the board"), ("NOPE-2", "is not on this board"), ("later", "is not a ticket ref")])
+def test_a_delegation_that_does_not_hold_is_still_a_publish_gap(dash, tmp_path, ref, why):
+    data = full_data()
+    data["items"] = []
+    delegate(dash, ref=ref)
+    html, model = render(dash, data, tmp_path)
+    gaps = [g["text"] for g in model["gaps"] if g["kind"] == "publish"]
+    assert len(gaps) == 1 and why in gaps[0] and "delegates the final publish press" in gaps[0]
+
+
+def test_a_delegation_on_a_cancelled_ticket_or_an_unread_board_is_still_a_gap(dash, tmp_path):
+    data = full_data()
+    data["items"] = []
+    board = json.loads((dash.state / "board.json").read_text())
+    dash.set_board(board["tickets"] + [ticket(8, "Cancelled", name="Old publish ticket")])
+    delegate(dash, ref="EARS-8")
+    _, model = render(dash, data, tmp_path)
+    gaps = [g["text"] for g in model["gaps"] if g["kind"] == "publish"]
+    assert len(gaps) == 1 and ("EARS-8 is cancelled" in gaps[0] or "EARS-8 is not on the board" in gaps[0]), gaps
+    mod = load_mod(dash)
+    unread = type("B", (), {"ok": False, "known": lambda self, r: True, "group": lambda self, r: "started"})()
+    assert "could not be read" in mod.delegation_problem("EARS-2", unread, {"EARS"})
+
+
+def test_a_delegated_ticket_labelled_waiting_on_the_owner_is_named_as_a_contradiction(dash, tmp_path):
+    data = full_data()
+    data["items"] = []
+    delegate(dash, ref="EARS-4")  # EARS-4 is in Todo with lifecycle:needs-input
+    _, model = render(dash, data, tmp_path)
+    assert not [g for g in model["gaps"] if g["kind"] == "publish"]
+    waiting = [g["text"] for g in model["gaps"] if g["kind"] == "waiting" and g["id"] == "EARS-4"]
+    assert len(waiting) == 1 and "carries the delegated publish press" in waiting[0] and "drop the stale label" in waiting[0]
+    assert any(t["ref"] == "EARS-4" for t in model["agent_work"])
+
+
+def test_a_publish_item_still_wins_over_a_delegation(dash, tmp_path):
+    delegate(dash, ref="EARS-99")  # a broken delegation is ignored when the owner's own publish card exists
+    _, model = render(dash, full_data(), tmp_path)
+    assert not [g for g in model["gaps"] if g["kind"] == "publish"] and model["publish_delegated"] == []
+
+
 def test_an_item_that_breaks_a_rule_is_a_gap_and_a_badge_never_a_crash(dash, tmp_path):
     data = full_data()
     data["items"].append(good(id="bad-one", order=10, steps=["only one"]))
