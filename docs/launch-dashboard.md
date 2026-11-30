@@ -118,7 +118,11 @@ A render reports a gap for each of the following:
    Conditional requirements (`applies_when` is not `always`) still need an entry: `na` with the
    reason the condition does not hold.
 2. **A launch-critical ticket waiting on Jarad.** An open ticket labelled `lifecycle:needs-input` or
-   `lifecycle:human` that no item references. `lifecycle:blocked` alone is not waiting on him (it is usually
+   `lifecycle:human` that no item references and that is not recorded as agent-owned work. Agent-owned
+   means the ref of an `agent` requirement entry, or of a publish delegation, that holds: the ticket is
+   on this board, the board was read, and it is not cancelled. Its hold label stays on the ticket. The
+   agent list shows it as "agent-owned, hold label kept", and recording it never marks the requirement
+   met. Nobody relabels a ticket to clear this gap. `lifecycle:blocked` alone is not waiting on him (it is usually
    another ticket or scope), and a Done or Cancelled ticket never waits.
    **Tickets that could not be read.** When a ticket card cannot be read and no cached copy exists, one gap names
    them ("N tickets could not be read: REF, REF; the page cannot prove completeness"): a launch-critical ticket
@@ -127,9 +131,7 @@ A render reports a gap for each of the following:
    delegation in the declaration. A delegation closes this gap only while it holds, and it fails
    closed: the ref must be a ticket on this board, the board must have been read, and the ticket must
    not be cancelled. Otherwise the gap stays and says why. A `publish` item for the same marketplace
-   takes precedence over a delegation. A delegated ticket that is still labelled waiting on Jarad is a
-   waiting gap that names the contradiction, in any open lane: drop the stale label, or add the step
-   that is really his. A Done delegated ticket holds, like an `agent` requirement whose ticket is Done:
+   takes precedence over a delegation. A Done delegated ticket holds, like an `agent` requirement whose ticket is Done:
    close it only when the store reads back as published. A `publish_delegated` that is not a map is
    ignored, and the publish gap says so.
 4. **An item that breaks a rule** (the table above).

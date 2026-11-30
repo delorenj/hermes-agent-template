@@ -473,27 +473,45 @@ def test_a_delegation_on_a_cancelled_ticket_or_an_unread_board_is_still_a_gap(da
     assert "could not be read" in mod.delegation_problem("EARS-2", unread, {"EARS"})
 
 
-def test_a_delegated_ticket_labelled_waiting_on_the_owner_is_named_as_a_contradiction(dash, tmp_path):
+def test_a_delegated_ticket_keeps_its_hold_label_and_raises_no_false_waiting_gap(dash, tmp_path):
     data = full_data()
     data["items"] = []
-    delegate(dash, ref="EARS-4")  # EARS-4 is in Todo with lifecycle:needs-input
-    _, model = render(dash, data, tmp_path)
-    assert not [g for g in model["gaps"] if g["kind"] == "publish"]
-    waiting = [g["text"] for g in model["gaps"] if g["kind"] == "waiting" and g["id"] == "EARS-4"]
-    assert len(waiting) == 1 and "carries the delegated publish press" in waiting[0] and "drop the stale label" in waiting[0]
-    assert any(t["ref"] == "EARS-4" for t in model["agent_work"])
-
-
-def test_a_delegated_ticket_in_progress_waiting_on_the_owner_is_still_a_gap(dash, tmp_path):
-    data = full_data()
-    data["items"] = []
-    board = json.loads((dash.state / "board.json").read_text())
-    dash.set_board(board["tickets"] + [ticket(9, "In Progress", labels=["lifecycle:human"], name="Roll out to production")])
-    delegate(dash, ref="EARS-9")  # not on the cut line and not in Todo: the delegation itself makes it count
+    delegate(dash, ref="EARS-4")  # EARS-4 is in Todo with lifecycle:needs-input, and the label stays
     html, model = render(dash, data, tmp_path)
-    waiting = [g["text"] for g in model["gaps"] if g["kind"] == "waiting" and g["id"] == "EARS-9"]
-    assert len(waiting) == 1 and "carries the delegated publish press" in waiting[0]
-    assert "Complete: every barrier" not in html
+    assert not [g for g in model["gaps"] if g["kind"] in ("publish", "waiting")]
+    row = next(t for t in model["agent_work"] if t["ref"] == "EARS-4")
+    assert row["owned"] and "lifecycle:needs-input" in row["labels"]
+    assert "agent-owned, hold label kept" in html
+
+
+def test_an_agent_requirement_records_a_held_ticket_as_agent_work_without_relabelling(dash, tmp_path):
+    data = full_data()
+    data["items"] = [publish_item()]
+    _, model = render(dash, data, tmp_path)
+    assert [g["id"] for g in model["gaps"] if g["kind"] == "waiting"] == ["EARS-4"], "unrecorded, the held ticket is an owner gap"
+    data["requirements"]["gp.create-app"] = {"status": "agent", "ref": "EARS-4"}
+    html, model = render(dash, data, tmp_path)
+    assert not [g for g in model["gaps"] if g["kind"] == "waiting"]
+    assert any(t["ref"] == "EARS-4" and t["owned"] for t in model["agent_work"])
+    row = next(r for r in model["requirements"] if r["id"] == "gp.create-app")
+    assert row["state"] == "agent", "recording the agent path never marks the requirement met"
+    assert 'data-ref="EARS-4"' in html
+
+
+@pytest.mark.parametrize("entry", [{"status": "agent", "ref": "EARS-99"}, {"status": "agent", "ref": "EARS-8"},
+                                   {"status": "agent"}, {"status": "met", "evidence": "x"}])
+def test_an_agent_record_that_does_not_hold_never_covers_a_waiting_ticket(dash, tmp_path, entry):
+    data = full_data()
+    data["items"] = [publish_item()]
+    board = json.loads((dash.state / "board.json").read_text())
+    dash.set_board(board["tickets"] + [ticket(8, "Cancelled", name="Old ticket")])
+    data["requirements"]["gp.create-app"] = entry
+    data["requirements"]["gp.aab-upload"] = {"status": "agent", "ref": "EARS-8"}  # a cancelled ref covers nothing
+    _, model = render(dash, data, tmp_path)
+    assert [g["id"] for g in model["gaps"] if g["kind"] == "waiting"] == ["EARS-4"]
+    mod = load_mod(dash)
+    unread = type("B", (), {"ok": False, "prefixes": set(), "known": lambda self, r: True, "group": lambda self, r: "started"})()
+    assert mod.agent_owned({"items": [], "requirements": {"x": {"status": "agent", "ref": "EARS-4"}}}, {}, unread, {"EARS"}) == set()
 
 
 def test_a_malformed_delegation_says_so_in_the_publish_gap(dash, tmp_path):
