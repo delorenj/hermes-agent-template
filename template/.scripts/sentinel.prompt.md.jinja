@@ -132,7 +132,8 @@ before the general reconcile below.
    if `labels` carries your `board_scope` label, and it is unblocked only if `tp get_issue`
    shows no `relations.blocked_by` entry whose `state_type` is still open (not
    `completed`/`cancelled`). A `relations_error` means unknown, not unblocked: say so in the
-   evidence. Keep Todo in the launch cut-line order where the project has one (otherwise owner-filed bugs, then rank); Krebs
+   evidence. Likewise a `comments_error` means the comments are unknown, not empty: do not
+   act on "nobody answered" from that read. Keep Todo in the launch cut-line order where the project has one (otherwise owner-filed bugs, then rank); Krebs
    dispatches triaged Todo tickets in that order into the two implementation slots. Move at
    most 2 tickets up from Backlog per pass, only with acceptance criteria and in rank order.
    Create or refresh the evidence file for a ticket you touch. You do not delegate workers.
