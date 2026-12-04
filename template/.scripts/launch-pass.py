@@ -123,7 +123,7 @@ RECEIPTS = RT / "launch-receipts"
 METRICS = RT / "polish-metrics.json"  # the polish metrics ledger: the single source for the status line
 BOARD_CACHE = RT / "launch-board-cache.json"  # the incremental board read cache (see board())
 OPEN = {"backlog", "unstarted", "started"}
-ALLOWED_OPS = ("comment", "create", "move", "close", "cancel", "rank", "link")
+ALLOWED_OPS = ("comment", "create", "move", "close", "cancel", "rank", "link", "unhold")
 LANES = ("Backlog", "Todo")
 PRIORITIES = ("urgent", "high", "medium", "low", "none")
 REF = re.compile(r"^([A-Z][A-Z0-9]*)-(\d+)$")
@@ -145,11 +145,17 @@ WAITING_SHOWN = 40
 STALE_HOURS = 48
 AGENT_COMMENT = re.compile(r"^(\[[A-Za-z0-9 _:.-]+\]|krebs\b|hermes\b|momo\b)", re.I)
 OWNER_BLOCKING = ("urgent", "high")
+# A live ask to the owner is a comment that starts `Jarad:`; a later comment that takes it back ends it
+# (same rules as the owner desk, tolt tools/owner-desk/classify.mjs).
+OWNER_ASK = re.compile(r"^(\[[^\]]*\]\s*)?jarad:", re.I)
+NOTHING_NEEDED = re.compile(
+    r"nothing (more )?(for|from|needed from|required (of|from)) (you|jarad)\b|no (owner |jarad )?(action|decision|approval|input|answer)s? (is |are )?(needed|required)\b|(agent|pm)-owned\b",
+    re.I)
 # board-taxonomy: a colon label is a closed, declared axis. A create may carry bare words and the fleet's
 # open facet axes only; lifecycle:/agent: are automation's, repo: is px's, epic: would mint an epic.
 OPEN_AXES = ("risk:", "needs:", "xp:")
 STRING_FIELDS = ("ref", "other", "parent", "text", "title", "description", "key", "lane", "state", "priority", "scope")
-NEEDS_TEXT = ("comment", "close", "cancel")
+NEEDS_TEXT = ("comment", "close", "cancel", "unhold")
 
 
 # --------------------------------------------------------------------------------------- time
@@ -959,7 +965,8 @@ PLAN_SCHEMA = """\
   {"op": "cancel",  "ref": "<ID>-12", "text": "why it is not launch work and never will be"},
   {"op": "rank",    "ref": "<ID>-12", "rank": 1, "text": "why"},
   {"op": "link",    "ref": "<ID>-12", "other": "<ID>-13", "blocks": true},
-  {"op": "link",    "ref": "<EPIC>", "other": "<ID>-12"}],
+  {"op": "link",    "ref": "<EPIC>", "other": "<ID>-12"},
+  {"op": "unhold",  "ref": "<ID>-12", "text": "the call you made on a parked question; clears lifecycle:needs-input"}],
  "roadmap": "# whole new roadmap, at most 40 lines (omit on a quiet pass)",
  "dashboard": [{"op": "upsert|check|uncheck|remove|requirement|marketplaces", "...": "ops and fields are in the dashboard section below; omit when nothing changed"}],
  "note": "one line"}"""
@@ -1278,6 +1285,28 @@ def apply(repo: Path, plan_arg: str | None) -> int:
                 return record(i, w, "skip", "a live worker holds it (agent:working)")
             verb = ("move", ref, w["lane"], "-m", text) if op == "move" else (op, ref, "-m", text)
             ok, msg = px_write(at(ref), *verb)
+            tickets.pop(ref, None)
+            return record(i, w, "ok" if ok else "error", msg)
+        if op == "unhold":
+            # The PM answers a parked question itself and clears the hold in one step. Only lifecycle:needs-input
+            # (never :human, :blocked or agent:failed), and never over a live `Jarad:` ask: that one is the owner's.
+            t = get(ref)
+            if t is None:
+                return record(i, w, "error", "ticket unreadable")
+            if "lifecycle:needs-input" not in t["labels"]:
+                return record(i, w, "skip", "no lifecycle:needs-input hold to clear")
+            if t["group"] in ("completed", "cancelled"):
+                return record(i, w, "skip", f"already {t['lane']}")
+            texts = [comment_text(c) for c in t["comments"]]
+            asked = [k for k, x in enumerate(texts) if OWNER_ASK.match(x)]
+            if asked and not any(NOTHING_NEEDED.search(x) for x in texts[asked[-1] + 1:]):
+                return record(i, w, "skip", "a live `Jarad:` ask holds it: only he or his answer clears it")
+            raw = (w.get("text") or "").strip()
+            body = tagged(raw if re.match(r"(decided|approved)\b", raw, re.I) else f"Decided: {raw}")
+            ok, msg = px_write(at(ref), "comment", ref, "-m", body)
+            if not ok:
+                return record(i, w, "error", msg)
+            ok, msg = px_write(at(ref), "label", "remove", ref, "lifecycle:needs-input")
             tickets.pop(ref, None)
             return record(i, w, "ok" if ok else "error", msg)
         if op == "link":

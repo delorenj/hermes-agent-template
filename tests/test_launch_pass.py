@@ -1048,3 +1048,31 @@ def test_brief_lists_agent_tax_tickets_in_both_modes(tmp_path, monkeypatch):
 def test_brief_without_agent_tax_tickets_has_no_section(tmp_path, monkeypatch):
     r = polish_repo(tmp_path, monkeypatch, tickets=[ticket(3, "Todo")])
     assert "# Agent-tax tickets" not in r.run("--brief").stdout
+
+
+def test_apply_unhold_answers_a_parked_question_and_clears_only_needs_input(tmp_path, monkeypatch):
+    r = Repo(tmp_path, monkeypatch, tickets=[
+        ticket(2, "Todo", labels=["lifecycle:needs-input"], comments=[comment("[worker] which colour?", "2026-11-16T10:00:00+00:00")]),
+        ticket(3, "Todo", labels=["lifecycle:needs-input"], comments=[comment("Jarad: pick the price", "2026-11-16T10:00:00+00:00")]),
+        ticket(4, "Todo", labels=["lifecycle:needs-input"], comments=[
+            comment("Jarad: pick the price", "2026-11-16T10:00:00+00:00"),
+            comment("[pm] nothing needed from Jarad, agent-owned", "2026-11-16T11:00:00+00:00")]),
+        ticket(5, "Todo", labels=["lifecycle:blocked"]),
+        ticket(6, "Done", labels=["lifecycle:needs-input"]),
+    ])
+    r.plan({"writes": [
+        {"op": "unhold", "ref": "EARS-2", "text": "teal, the icon colour"},
+        {"op": "unhold", "ref": "EARS-3", "text": "4.99"},
+        {"op": "unhold", "ref": "EARS-4", "text": "Decided: 4.99"},
+        {"op": "unhold", "ref": "EARS-5", "text": "x"},
+        {"op": "unhold", "ref": "EARS-6", "text": "x"},
+    ]})
+    out = r.run("--apply")
+    assert r.writes() == [
+        ["comment", "EARS-2", "-m", "[pm] Decided: teal, the icon colour"],
+        ["label", "remove", "EARS-2", "lifecycle:needs-input"],
+        ["comment", "EARS-4", "-m", "[pm] Decided: 4.99"],
+        ["label", "remove", "EARS-4", "lifecycle:needs-input"],
+    ]
+    for needle in ("live `Jarad:` ask", "no lifecycle:needs-input hold", "already Done"):
+        assert needle in out.stdout
