@@ -234,6 +234,14 @@ def test_disposable_render_reads_manifest_before_provider_guidance(tmp_path: Pat
         assert "**Krebs lifecycle" not in prompt
         assert "## Pass" not in prompt
         assert "request a Plane-configured render" in prompt
+    review = (role / ".scripts/sentinel/docs/autonomous-delegated-review.md").read_text()
+    assert "## Provider gate" in review
+    assert "explicit `plane` binding activates the Plane-only review" in review
+    assert "For `trello`, use only supported Trello reads" in review
+    assert "stop before any review transition" in review
+    assert "works identically" not in review
+    assert "provider-agnostic" not in review
+    assert review.index("## Provider gate") < review.index("Krebs lifecycle")
     assert "works identically" not in prompt
     assert not (role / ".scripts/providers/linear.sh").exists()
     assert prompt.index("## Provider gate") < prompt.index("This Trello render" if render_provider == "trello" else "**Krebs lifecycle")

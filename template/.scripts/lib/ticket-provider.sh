@@ -19,7 +19,10 @@
 #                                    (plane also: labels, parent, and
 #                                    relations:{blocked_by|blocking|relates_to|...:
 #                                    [{id,key,title,state,state_type}]}; a failed
-#                                    relations read sets relations_error)
+#                                    relations read sets relations_error, a failed
+#                                    comments or attachments read sets
+#                                    comments_error / attachments_error and leaves
+#                                    that list empty: unknown, not none)
 #   resolve_state <normalized>    -> JSON {id,state,state_type,normalized}
 #                                    Read-only validation of a configured
 #                                    transition target; never mutates an issue.

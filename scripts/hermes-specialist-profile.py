@@ -194,6 +194,84 @@ def atomic(path: Path, text: str):
     return True
 
 
+_MISSING = object()
+
+
+def _lookup(data, path):
+    for part in path:
+        if not isinstance(data, dict) or part not in data:
+            return _MISSING
+        data = data[part]
+    return data
+
+
+def _leaves(data, prefix=()):
+    if isinstance(data, dict) and data:
+        for key, child in data.items():
+            yield from _leaves(child, prefix + (key,))
+    else:
+        yield prefix, data
+
+
+def config_drift(current, base, found_delta, employee, delta_changed=False):
+    """Classify how a generated config.yaml departs from the render of base + the delta it was rendered from.
+
+    Returns ``(conflicts, replaced)`` as dotted paths. A *conflict* is content a re-render would silently
+    destroy and nobody else holds: a value the delta owns that config.yaml now contradicts, or a key that
+    neither the base nor the delta defines (a handwritten addition). *Replaced* is every other difference:
+    a base-owned leaf that holds an older or rewritten value. That is what a moved fleet base leaves
+    behind, and what Hermes' own config migrations write in place on update (`hermes update`
+    re-stamps every profile's config.yaml; 2026-11-24 it rewrote all 53 desks and every specialist
+    launch was refused as "handwritten"). The base is THE owner of those leaves, so the projection
+    re-renders them, the same contract the PM renderer applies, and keeps a backup of the bytes it replaced.
+
+    ``delta_changed``: the delta on disk is not the one the receipt recorded, so config.yaml was rendered
+    from an older delta and a delta-owned difference is that edit not yet rendered, not a contradiction.
+    A list-patched path (``x-pjangler-merge``) is delta-owned only in its additions and removals; the
+    rest of that list belongs to the base.
+    """
+    expected = r.without_render_pins(r.expected_config(base, found_delta, employee))
+    current = r.without_render_pins(current)
+    patches = (found_delta.get(r.LIST_PATCH_KEY) or {}).get("list_patches") or {}
+
+    def owned(path):
+        return any(_lookup(found_delta, path[:i]) is not _MISSING
+                   and not isinstance(_lookup(found_delta, path[:i]), dict) for i in range(1, len(path) + 1)) \
+            or _lookup(found_delta, path) is not _MISSING
+
+    def differs(path, value):
+        """A conflict, or None when the difference is replaceable."""
+        dotted = ".".join(map(str, path))
+        rule = patches.get(dotted)
+        if isinstance(rule, dict) and isinstance(value, list):
+            honoured = (all(item in value for item in rule.get("add") or [])
+                        and not any(item in value for item in rule.get("remove") or []))
+            return None if honoured or delta_changed else dotted
+        return dotted if owned(path) and not delta_changed else None
+
+    conflicts, replaced = [], []
+    for path, value in _leaves(current):
+        dotted = ".".join(map(str, path))
+        want = _lookup(expected, path)
+        if want is _MISSING:
+            scalar_parent = next((path[:i] for i in range(1, len(path))
+                                  if _lookup(expected, path[:i]) is not _MISSING
+                                  and not isinstance(_lookup(expected, path[:i]), dict)), None)
+            if scalar_parent is not None:
+                # A shape change of a rendered value (scalar or list became a mapping), not an addition.
+                conflict = differs(scalar_parent, value)
+            elif value in ({}, None, [], ""):
+                continue  # an empty section loses nothing on re-render
+            else:
+                conflict = dotted
+        elif want == value:
+            continue
+        else:
+            conflict = differs(path, value)
+        (conflicts if conflict else replaced).append(conflict or dotted)
+    return list(dict.fromkeys(conflicts)), replaced
+
+
 def member_consumer(profile: str) -> str:
     """Same deterministic gateway consumer contract as Flume's member helper."""
     name = f"hermes-{profile}"
@@ -434,8 +512,15 @@ def project(request, check):
             refuse_credentials(value, name)
         current_config = profile / "config.yaml"
         safe(current_config)
+        replaced_drift = []
         if pending is None and current_config.exists() and old.get("files", {}).get("config.yaml") not in (digest(current_config.read_text()), receipt_digest("config.yaml", current_config.read_text())) and not any(r.is_render_of(mapping(current_config), base, d, employee) for d in (found_delta, delta)):
-            raise ValueError("ownership conflict: handwritten config.yaml; retain changes in config.delta.yaml")
+            found_delta_text = owned_text("config.delta.yaml") or ""
+            delta_changed = old.get("files", {}).get("config.delta.yaml") not in (
+                digest(found_delta_text), receipt_digest("config.delta.yaml", found_delta_text))
+            conflicts, replaced_drift = config_drift(mapping(current_config), base, found_delta, employee, delta_changed)
+            if conflicts:
+                shown = ", ".join(conflicts[:6]) + (f" (+{len(conflicts) - 6} more)" if len(conflicts) > 6 else "")
+                raise ValueError(f"ownership conflict: handwritten config.yaml ({shown}); retain changes in config.delta.yaml")
         # Inherited list patches cannot re-enable external discovery.
         if merged.get("skills", {}).get("external_dirs") != []:
             raise ValueError("strict specialist refuses external skill discovery patches")
@@ -482,6 +567,10 @@ def project(request, check):
             changes.append(link_name)
         if pending is not None:
             changes.append(PENDING)
+        drift_backup = None
+        if not check and replaced_drift and "config.yaml" in changes:
+            # The replaced bytes stay recoverable: same backup root and layout as the PM renderer.
+            drift_backup = r.backup([current_config], f"specialist-drift-{employee}")
         if not check and changes:
             journal = {"id": employee, "definition": request["definition"], "files": files,
                        "before": {name: digest((profile / name).read_text()) if (profile / name).exists() else None for name in files},
@@ -509,6 +598,10 @@ def project(request, check):
         result = {"profile": str(profile), "changed": changes, "write_bank": f"agent-{employee}", "recall_banks": recall}
         if voice_note:
             result["voice_deferred"] = voice_note
+        if replaced_drift:
+            # Base-owned leaves a moved base or a Hermes migration left in config.yaml; re-rendered, never adopted.
+            result["replaced_drift"] = {"paths": replaced_drift,
+                                        "backup": str(drift_backup / profile.name / "config.yaml") if drift_backup else None}
         return result
 
 

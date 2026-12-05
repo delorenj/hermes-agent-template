@@ -297,3 +297,25 @@ def test_a_path_another_agent_stages_during_the_wait_is_left_alone(tmp_path: Pat
     assert git(repo, "show", "--name-only", "--format=", "HEAD").splitlines() == [
         f"{EVIDENCE}/sentinel-pass-20261115T220000Z.md"]
     assert git(repo, "diff", "--cached", "--name-only") == f"{EVIDENCE}/GRUV-1.md"
+
+
+def test_lands_in_a_worktrees_only_primary_under_the_global_guard(tmp_path: Path) -> None:
+    """The global guard refuses commits in a .worktrees-only repo's primary; the pass's own evidence commit is the exception."""
+    hooks = Path.home() / ".agents" / "git" / "hooks"
+    if not (hooks / "pre-commit").exists():
+        import pytest
+        pytest.skip("global git guard not installed on this machine")
+    repo, origin = make_repo(tmp_path)
+    (repo / ".worktrees-only").write_text("worktrees only\n")
+    git(repo, "add", ".worktrees-only")
+    git(repo, "commit", "-q", "-m", "worktrees-only")
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "config", "core.hooksPath", str(hooks))
+    (repo / EVIDENCE / "GRUV-1.md").write_text("start\nmore\n")
+    age(repo / EVIDENCE / "GRUV-1.md")
+    env = {k: v for k, v in os.environ.items() if k not in ("ALLOW_PRIMARY_COMMIT", "GIT_GUARD_OFF")}
+    res = subprocess.run(["bash", str(repo / "agents/hermes/pm/.scripts/land-outputs.sh")], cwd=repo, capture_output=True, text=True,
+                         env={**env, "ROLE_DIR": str(repo / "agents/hermes/pm"), "REPO_ROOT": str(repo)})
+    assert res.returncode == 0, res.stderr
+    assert git(repo, "show", "--name-only", "--format=", "HEAD").splitlines() == [f"{EVIDENCE}/GRUV-1.md"]
+    assert git(repo, "rev-parse", "HEAD") == git(origin, "rev-parse", "main")

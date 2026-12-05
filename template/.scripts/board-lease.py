@@ -57,6 +57,8 @@ Commands (exit 0 = you hold it; 1 = someone else holds it fresh; 2 = usage/error
   release <lockfile> <owner>
   held    <lockfile> [owner]             # exit 0 only if <owner> holds it fresh (yours); else 1
   status  <lockfile>                     # always exit 0
+An owner-shaped <lockfile> ("interactive", "hermes:...", "claude:...") is refused
+with exit 2, or read as the owner when $HERMES_BOARD_LEASE_PATH names the lock.
 """
 from __future__ import annotations
 import argparse, fcntl, json, os, socket, sys, tempfile, time
@@ -64,6 +66,16 @@ import argparse, fcntl, json, os, socket, sys, tempfile, time
 
 DEFAULT_TTL = 300
 OWNER_ENV = "HERMES_BOARD_LEASE_OWNER"
+PATH_ENV = "HERMES_BOARD_LEASE_PATH"
+
+
+def _owner_shaped(arg: str) -> bool:
+    """True when a lockfile argument is really an owner string. A lock path
+    never looks like "interactive" or "hermes:<id>:<tag>" / "claude:<job>";
+    writing a lease there drops a stray file named after the owner in the cwd."""
+    if os.sep in arg:
+        return False
+    return arg == "interactive" or (":" in arg and arg.split(":", 1)[0] in ("hermes", "claude"))
 
 
 def _read(path: str):
@@ -173,6 +185,15 @@ def main() -> int:
                     help=f"freshness window in seconds (default {DEFAULT_TTL}; a reentrant acquire keeps the lease's own)")
     ap.add_argument("--steal", action="store_true", help="take an explicitly stale lease immediately")
     a = ap.parse_args()
+    if _owner_shaped(a.lockfile):
+        # `acquire <owner>` with the lock path left out: use the exported path,
+        # never a file named after the owner in the current directory.
+        if a.owner is None and os.environ.get(PATH_ENV):
+            a.owner, a.lockfile = a.lockfile, os.environ[PATH_ENV]
+        else:
+            print(f"'{a.lockfile}' is an owner, not a lock path: board-lease {a.cmd} <lockfile> <owner>"
+                  f" (or export {PATH_ENV})", file=sys.stderr)
+            return 2
     if a.cmd in ("acquire", "refresh", "release", "held") and not a.owner:
         a.owner = os.environ.get(OWNER_ENV) or None
     if a.cmd in ("acquire", "refresh", "release", "held") and not a.owner:

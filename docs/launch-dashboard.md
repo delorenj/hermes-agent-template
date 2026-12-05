@@ -10,7 +10,9 @@ whose repo's `.launch.yaml` says `mode: launch`. It ships once, in the hermes-ag
 `launch-dashboard.py`, the shared marketplace catalog, the plan ops in `launch-pass.py`, and the
 rules in the SOUL's `## Launch mode` section. A repo gets it through
 `flume remediate hermes.pm-scaffold`. It was dogfooded first on green-in-between, gruvato and tolt.
-For a `steady` or `live` repo, the dashboard is inert.
+For a `develop` (legacy `steady`), `polish` or `live` repo, the dashboard is inert: it is
+launch-only. In polish mode the pass machinery is shared but the dashboard never renders or
+publishes, and a polish plan's `dashboard` ops are refused with a receipt note.
 
 ## The rules
 
@@ -37,7 +39,12 @@ The charter adds three rules from the existing launch-mode rules:
   agent a way to do it (an App Store Connect API write, a Play Developer API call, a hub lane), it
   is agent work: an agent ticket, not a step for Jarad. Steps that stay with him are account
   holder actions, legal acceptances, money, credentials and key authorizations, device access,
-  product decisions, verification codes, and the final submit or publish press.
+  product decisions, verification codes, and the final submit or publish press, unless the owner
+  delegated that press (below).
+- **The owner can delegate the final press.** `.launch.yaml` may carry
+  `publish_delegated: {<marketplace>: <BOARD-n>}`. It records that Jarad handed that marketplace's
+  final submit or publish press to agents under one ticket (for example under a standing release
+  approval). The declaration is owner-edited, so the delegation is his record, never a PM's guess.
 
 ## Where it lives
 
@@ -111,19 +118,32 @@ A render reports a gap for each of the following:
    Conditional requirements (`applies_when` is not `always`) still need an entry: `na` with the
    reason the condition does not hold.
 2. **A launch-critical ticket waiting on Jarad.** An open ticket labelled `lifecycle:needs-input` or
-   `lifecycle:human` that no item references. `lifecycle:blocked` alone is not waiting on him (it is usually
+   `lifecycle:human` that no item references and that is not recorded as agent-owned work. Agent-owned
+   means the ref of an `agent` requirement entry, or of a publish delegation, that holds: the ticket is
+   on this board, the board was read, and it is not cancelled. Its hold label stays on the ticket. The
+   agent list shows it as "agent-owned, hold label kept", and recording it never marks the requirement
+   met. Nobody relabels a ticket to clear this gap. `lifecycle:blocked` alone is not waiting on him (it is usually
    another ticket or scope), and a Done or Cancelled ticket never waits.
    **Tickets that could not be read.** When a ticket card cannot be read and no cached copy exists, one gap names
    them ("N tickets could not be read: REF, REF; the page cannot prove completeness"): a launch-critical ticket
    waiting on him may be among them, so the page never says Complete on missing data.
-3. **A missing publish item.** A declared marketplace has no item of kind `publish`.
+3. **A missing publish item.** A declared marketplace has no item of kind `publish` and no
+   delegation in the declaration. A delegation closes this gap only while it holds, and it fails
+   closed: the ref must be a ticket on this board, the board must have been read, and the ticket must
+   not be cancelled. Otherwise the gap stays and says why. A `publish` item for the same marketplace
+   takes precedence over a delegation. A delegated ticket must be open: a Done one carries nothing, so the
+   gap returns until the press moves to an open ticket. Publication itself is proven by the store read-back,
+   never by a closed ticket. A `publish_delegated` that is not a map is
+   ignored, and the publish gap says so.
 4. **An item that breaks a rule** (the table above).
 
 Gaps are not errors: the page still renders. But it says "incomplete" and names each gap, and the
 brief hands the same list to the PM as its work list. Every publish item also shows, automatically,
 the agent work still open on the path: open launch-critical tickets, plus owner-filed High or
 Urgent bugs. Checking it off can never hide work in flight. The list is rendered once, as its own section right
-before the first publish item; each publish card carries a one-line pointer with the count.
+before the first publish item; each publish card carries a one-line pointer with the count. A delegated
+marketplace gets no card. The runbook ends with a "Publishing on <store>" note that names the ticket, and the
+agent list is shown before it when no publish card exists. The delegated ticket is in the agent list too.
 
 ## The page
 

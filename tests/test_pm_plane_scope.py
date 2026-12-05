@@ -17,7 +17,7 @@ import pytest
 SOURCE = Path(__file__).resolve().parents[1] / "template/.scripts"
 
 
-def stage(tmp_path, *, unknown=False, issue_labels=None, relations=True):
+def stage(tmp_path, *, unknown=False, issue_labels=None, relations=True, comments=True, attachments=True):
     role = tmp_path / "repo/agents/hermes/pm"
     provider = role / ".scripts/providers/plane.sh"
     dispatcher = role / ".scripts/lib/ticket-provider.sh"
@@ -43,6 +43,10 @@ def stage(tmp_path, *, unknown=False, issue_labels=None, relations=True):
         "/issues/blocker/": {"id": "blocker", "sequence_id": 84, "name": "Prove pairs first", "state": "todo"},
         "/issues/game/": {"id": "game", "sequence_id": 82, "name": "Game", "state": "todo"},
     }
+    if not comments:
+        del fixtures["/issues/forge/comments/"]
+    if not attachments:
+        del fixtures["/issues/forge/issue-attachments/"]
     if relations:
         fixtures["/work-items/forge/relations/"] = {
             "blocked_by": [{"issue_id": "blocker", "project_id": "board-uuid"}],
@@ -176,3 +180,23 @@ def test_get_issue_reports_an_unreadable_relations_endpoint_instead_of_none(tmp_
     issue = json.loads(result.stdout)
     assert issue["relations"] == {}
     assert issue["relations_error"] == "relations endpoint could not be read"
+
+
+def test_get_issue_reports_unreadable_comments_and_attachments_instead_of_none(tmp_path):
+    # TOLT-105: a 500 on the comments endpoint used to come back as "comments": [],
+    # indistinguishable from a ticket nobody has answered.
+    dispatcher, env = stage(tmp_path, comments=False, attachments=False)
+    result = tp(dispatcher, env, "get_issue", "TOLT-81")
+    assert result.returncode == 0, result.stderr
+    issue = json.loads(result.stdout)
+    assert issue["comments"] == [] and issue["attachments"] == []
+    assert issue["comments_error"] == "comments endpoint could not be read"
+    assert issue["attachments_error"] == "attachments endpoint could not be read"
+
+
+def test_get_issue_with_readable_comments_carries_no_error_flags(tmp_path):
+    dispatcher, env = stage(tmp_path)
+    result = tp(dispatcher, env, "get_issue", "TOLT-81")
+    assert result.returncode == 0, result.stderr
+    issue = json.loads(result.stdout)
+    assert "comments_error" not in issue and "attachments_error" not in issue

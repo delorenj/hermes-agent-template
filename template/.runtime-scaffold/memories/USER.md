@@ -32,7 +32,7 @@ agent doesn't have to re-discover who it's working with.
   lasertoast, intelliforia
 - Bloodbank for cross-agent event flow
 - Hindsight for shared memory (banks: per-repo, `infra`, `33GOD`)
-- 1Password CLI (`op`) for all secrets
+- `op` CLI for all secrets
 - mise for env management
 
 ## What he hates

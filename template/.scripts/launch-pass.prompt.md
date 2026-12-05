@@ -15,8 +15,9 @@ prompt, the `## Launch mode` section) outranks this file. This file only says wh
   re-check what it unblocks and say so in the readout. `repo|UNAVAILABLE` means it could not be read.
 - The snapshot outranks your roadmap. If the roadmap says something is owed and the snapshot shows it
   done, drop it. The roadmap lists only what is still open, never what a pass did.
-- If the brief says `launch-mode: steady`, answer `quiet: steady` with no tool calls. If it says
-  `launch-mode: live` (in production, no finish line to drive), answer `quiet: live` with no tool calls.
+- If the brief says `launch-mode: develop` (the default; legacy `steady`), answer `quiet: develop`
+  with no tool calls. If it says `launch-mode: live` (in production, no finish line to drive), answer
+  `quiet: live` with no tool calls.
 - Your own writes change the board, so the next pass may wake once on your own echo. If nothing in
   the snapshot needs you, answer `quiet: own echo` with no tool calls.
 - Never edit code. Never edit `.launch.yaml`; it is the owner's declaration. To change the mode, file
@@ -77,6 +78,7 @@ recommendation and the default that applies on silence.
 
 - `move` is Backlog or Todo only. In Progress is Krebs' lane; a ticket in review is handled by the
   verdict rules, not by moving it.
+- `unhold` answers a parked question and clears its `lifecycle:needs-input` hold in one write (your `text` becomes a `Decided:` comment). Use it for every hold that is not a real login, money or taste ask; it refuses while a `Jarad:` ask is still live. Park on Jarad only with a comment that starts `Jarad: `.
 - `rank` has no px verb. It posts a `launch rank N` comment. Say so once in the roadmap if you rely on it.
 - At most one readout per day on the epic. A readout is a plain `comment` op on the epic whose text starts with `readout` (there is no `readout` op). Post it only when something changed.
 - At most 3 creates per pass; every create carries a key so a retry never duplicates.

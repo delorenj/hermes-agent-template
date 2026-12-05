@@ -123,14 +123,17 @@ before the general reconcile below.
 3. Read the In Progress tickets and record state. `agent:working` is set and cleared by the
    pickup chip and Krebs, never by you; a claim with no activity for 48h is flagged, not
    dispatched over.
-4. **Todo order, not dispatch.** First: when `.launch.yaml` at the repo root says `mode: launch`,
-   follow the SOUL's `## Launch mode` section for Todo contents, order and verdicts instead of the
-   Backlog rule below (launch passes run through `.scripts/launch-pass.py`, fired by Candybar);
-   with no such file, or `mode: steady` or `mode: live` (in production: steady-state grooming), the rule below stands. Scope and blockers come from the adapter: an issue is yours only
+4. **Todo order, not dispatch.** First: when `.launch.yaml` at the repo root says `mode: launch` or
+   `mode: polish`, follow the SOUL's `## Launch mode` / `## Polish mode` section for Todo contents,
+   order and verdicts instead of the Backlog rule below (the mode pass runs through
+   `.scripts/launch-pass.py`, fired by Candybar; while polishing, the polish pass owns Todo contents
+   and order);
+   with no such file, or `mode: develop` (legacy `mode: steady`) or `mode: live` (in production: steady-state grooming), the rule below stands. Scope and blockers come from the adapter: an issue is yours only
    if `labels` carries your `board_scope` label, and it is unblocked only if `tp get_issue`
    shows no `relations.blocked_by` entry whose `state_type` is still open (not
    `completed`/`cancelled`). A `relations_error` means unknown, not unblocked: say so in the
-   evidence. Keep Todo in the launch cut-line order where the project has one (otherwise owner-filed bugs, then rank); Krebs
+   evidence. Likewise a `comments_error` means the comments are unknown, not empty: do not
+   act on "nobody answered" from that read. Keep Todo in the launch cut-line order where the project has one (otherwise owner-filed bugs, then rank); Krebs
    dispatches triaged Todo tickets in that order into the two implementation slots. Move at
    most 2 tickets up from Backlog per pass, only with acceptance criteria and in rank order.
    Create or refresh the evidence file for a ticket you touch. You do not delegate workers.
@@ -163,7 +166,8 @@ before the general reconcile below.
 7. **Held tickets.** `lifecycle:needs-input` (a person), `lifecycle:blocked` (a ticket or
    external thing) or `lifecycle:human` (the owner has the ticket: leave it entirely alone, no
    comment, no label change) holds no slot. If you can answer from the roadmap or the evidence comments,
-   answer in one comment; otherwise record the exact external blocker (credentials,
+   answer in one comment (a `[tag]`-led comment such as `[px-agent:<client>]` is another agent's
+   note even when Plane names the owner: it never answers a needs-input question for him); otherwise record the exact external blocker (credentials,
    third-party access, paid actions, undecided product decisions) and leave it.
 8. **Anti-stall.** Never end a pass with a handed-back ticket and a delivered verdict still
    unapplied. "Looks good, waiting on the operator" is not a pass state: apply the verdict or

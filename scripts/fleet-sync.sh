@@ -10,6 +10,7 @@ set -euo pipefail
 #   contract  runtime/profile.yaml opts into config.inherit_from: default
 #   profile   ~/.hermes/profiles/<profile_name> is a REAL dir whose shared
 #             entries link to the fleet root and owned entries link to runtime
+#             (a real skills/ dir is the desk's own and is left alone)
 #   role      <role_dir>/role.yaml profile: <profile_name>
 #   services  stale per-profile Bloodbank consumers retired
 #
@@ -181,7 +182,7 @@ done
 [[ -f "$REGISTRY_FILE" ]] || { echo "fleet-sync: registry not found: $REGISTRY_FILE" >&2; exit 2; }
 [[ -f "$WRAPPER_TEMPLATE" ]] || { echo "fleet-sync: wrapper template not found: $WRAPPER_TEMPLATE" >&2; exit 2; }
 
-# Registry -> TSV: agent_id, role_dir, profile_name, legacy_consumer_unit
+# Registry -> TSV: agent_id, role_dir, profile_name, legacy_consumer_unit, employment, desk_path
 # (systemd.gateway_unit is a retired 2026-10-11 projection and is ignored)
 read_registry() {
   python3 - "$REGISTRY_FILE" <<'PYEOF'
@@ -204,6 +205,8 @@ for agent_id, a in sorted((data.get("agents") or {}).items()):
         str(a.get("role_dir") or ""),
         str(a.get("profile_name") or agent_id),
         str(systemd.get("consumer_unit") or ""),
+        str(a.get("employment") or ""),
+        str(a.get("desk_path") or ""),
     ]))
 PYEOF
 }
@@ -358,8 +361,19 @@ wanted_agent() {
   return 1
 }
 
-while IFS=$'\x1f' read -r agent_id role_dir profile_name consumer_unit; do
+while IFS=$'\x1f' read -r agent_id role_dir profile_name consumer_unit employment desk_path; do
   wanted_agent "$agent_id" || continue
+  # Portable specialists (Flume `employment: portable-specialist`) have no role_dir by design: their desk is
+  # rendered from desk_path by hermes-specialist-profile.py, not this template. Not drift; only a missing desk is.
+  if [[ "$employment" == "portable-specialist" ]]; then
+    if [[ -n "$desk_path" && -d "$desk_path" ]]; then
+      note "$agent_id" SKIP "portable specialist: desk $desk_path is rendered by hermes-specialist-profile.py"
+    else
+      note "$agent_id" DRIFT "portable specialist desk_path missing: ${desk_path:-<unset>} (MANUAL: re-hire or offboard)"
+      DRIFT=$((DRIFT + 1))
+    fi
+    continue
+  fi
   if [[ -z "$role_dir" || ! -d "$role_dir" ]]; then
     note "$agent_id" DRIFT "role_dir missing: ${role_dir:-<unset>} (MANUAL: deprovision or fix registry)"
     DRIFT=$((DRIFT + 1))
@@ -650,6 +664,12 @@ while IFS=$'\x1f' read -r agent_id role_dir profile_name consumer_unit; do
 
   if [[ -d "$profile_dir" && ! -L "$profile_dir" ]]; then
     for entry in "${SHARED_PROFILE_ENTRIES[@]}"; do
+      # Desk skills stay per desk (Jarad, 2026-11-26): a real skills/ dir holds that desk's Skillex
+      # projection plus the skills the agent wrote itself, so it is the desk's own, never drift. Only a
+      # desk with no skills/ at all gets the fleet link.
+      if [[ "$entry" == "skills" && -d "$profile_dir/skills" && ! -L "$profile_dir/skills" ]]; then
+        continue
+      fi
       ensure_profile_link "$entry" "$profile_dir/$entry" "$FLEET_HOME/$entry" \
         "$([[ "$entry" == "skills" ]] && echo dir || echo file)"
     done
@@ -714,7 +734,9 @@ while IFS=$'\x1f' read -r agent_id role_dir profile_name consumer_unit; do
 
   # 4. role.yaml binds the registry profile name.
   role_yaml="$role_dir/role.yaml"
-  if [[ -f "$role_yaml" ]] && ! grep -q "^profile: $profile_name$" "$role_yaml"; then
+  # Quoted ("x" / 'x') and a trailing comment are the same binding: Flume writes the quoted form, and
+  # treating it as drift rewrote 17 role.yaml files on 2026-11-26 for nothing.
+  if [[ -f "$role_yaml" ]] && ! grep -Eq "^profile: *[\"']?${profile_name//./\\.}[\"']? *(#.*)?$" "$role_yaml"; then
     if [[ $APPLY -eq 1 ]] && grep -q '^profile: ' "$role_yaml"; then
       sed_inplace "s/^profile: .*/profile: $profile_name/" "$role_yaml"
       note "$agent_id" FIXED "role.yaml profile -> $profile_name"

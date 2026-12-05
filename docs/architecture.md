@@ -70,7 +70,7 @@ never a key value.
 
 There is no per-agent systemd unit, so no per-agent `LoadCredentialEncrypted`
 model credential is rendered any more. Chat-channel credentials are stored in
-1Password and resolved natively by Hermes from the named profile's
+DeLoSecrets and resolved natively by Hermes from the named profile's
 `secrets.onepassword.env` mapping. Raw chat tokens are forbidden in every
 dotenv file, including ignored `runtime/.env`.
 
@@ -133,21 +133,56 @@ Candybar `exec` runner, see the README) rather than on a timer. Its own cooldown
 reconciliation pass is worth running; see [the sentinel
 docs](sentinel/README.md).
 
-### Launch pass (PM launch mode)
+### Mode pass (PM modes: develop / launch / polish)
 
-A launch runs on the repo's one PM, not on a director desk (launch-director,
-paired-launch-director and em roles are retired, 2026-11-18). Launch mode is repo
-data: the committed `<repo>/.launch.yaml` (`mode: launch|steady`; absent means
-steady). The role ships `.scripts/launch-pass.py` and `launch-pass.prompt.md`, an
+The mode runs on the repo's one PM, not on a director desk (launch-director,
+paired-launch-director and em roles are retired, 2026-11-18). The mode is repo
+data: the committed `<repo>/.launch.yaml` (`mode: develop|launch|polish|live`;
+absent, unreadable or unknown means `develop`, and `steady` is a legacy alias
+that reads as `develop`). Agents never edit the file. `develop` is the quiet
+default (no pass); `launch` races a finish line; `polish` is around-the-clock
+exploratory QA of the user experience — anything, however small, that can be
+improved or fixed gets a ticket; `live` is the product in production (no pass).
+`active` is `launch` or `polish`.
+
+The role ships `.scripts/launch-pass.py` with one contract per active mode
+(`launch-pass.prompt.md`, `polish-pass.prompt.md`), an
 interval-driver pass (`--monitor` gate, `--brief`, `--apply plan.json`: the only
 board writer, under the board-driver lease, with an op allowlist, a write cap and
-receipts in `runtime/launch-receipts/`). Candybar `<repo>-pm-launch-pass` is its
+receipts in `runtime/launch-receipts/`, plus `--check` and `--metrics`). Candybar
+`<repo>-pm-launch-pass` is its
 only clock, firing a Hermes job pinned `--scheduler external` whose wrappers
 (`launch-monitor.sh`, `launch-brief.sh`) are real files in the profile's
-`scripts/`. `flume launch status|enable|disable` wires it; in steady mode the
-monitor prints one fixed line and a fire costs 0 tokens. A monorepo parent may list child directories in `scopes:` of `.launch.yaml`; the pass then lists those scopes too and runs each write from the directory that owns the ref (a `create` may name a declared `scope`). Behavior is
-`flume/roles/pm.md`, "## Launch mode"; operations are `agent-fleet-operations`,
-"Launch mode".
+`scripts/`. The wrappers, the Hermes job and the Candybar entry are shared by
+both active modes — they drive "the active mode" and are never renamed.
+`flume launch status|enable|disable` wires it; in develop or live mode the
+monitor prints one fixed line and a fire costs 0 tokens.
+
+Polish reuses the launch machinery with these deltas: the monitor adds a
+`qa-slot` line (the UTC minute floored to `POLISH_SLOT_MINUTES`, default 15) so
+every fire wakes the agent. Under Hermes the driver paces it: when the base cadence
+would overrun the job's cron admission limits (`policy_from_config`: token cap
+and run cap over a rolling day, priced at the job's recent completed runs), the
+slot widens in whole base slots, is held in `runtime/qa-pace.json`, and the
+monitor prints only `launch-mode`, `declaration` and `qa-slot <ts> paced`, so
+nothing else wakes the agent inside the slot. The brief keeps the full snapshot,
+and a `polish-metrics proposed=N implemented=M
+cycles=K` line fed by the ledger `runtime/polish-metrics.json` — the single
+source for the status line: proposed = improvements proposed, implemented =
+proposed refs now in the completed state group (refreshed whenever a pass reads
+the board), cycles = QA cycles (each apply is one, even with zero writes); a new
+`declared:` archives the old ledger to `polish-metrics.<declared>.json`. Polish
+creates carry `[area:kind] ...` words inside the title (never a colon label),
+the bare-word `polish` label, idempotency source `polish-pass` and key
+`polish:<hash>`; they land in Backlog and each cycle tops Todo up to
+`todo_depth` (default 2 x `wip`, and `wip` defaults to 4 lanes while
+polishing). Caps are 8 creates / 20 writes (`LAUNCH_PASS_MAX` still overrides
+the write cap). The launch dashboard stays launch-only: a polish plan's
+`dashboard` ops are refused with a receipt note.
+
+A monorepo parent may list child directories in `scopes:` of `.launch.yaml`; the pass then lists those scopes too and runs each write from the directory that owns the ref (a `create` may name a declared `scope`). Behavior is
+`flume/roles/pm.md`, "## Launch mode" / "## Polish mode"; operations are
+`agent-fleet-operations`, "Launch mode".
 
 Sensitive state — `.env`, `auth.json`, OAuth tokens — never enters project Git.
 It lives only in ignored local storage unless the operator separately places a
@@ -161,11 +196,11 @@ The BotFather token is an invocation-only provisioning input: shared
 `fleet.env` may carry the non-secret allow-list policy but is never allowed to
 supply `TELEGRAM_BOT_TOKEN`. Provisioning verifies `getMe`, rejects a token or
 bot identity already owned anywhere in the local fleet, atomically writes the
-credential in 1Password, maps only its `op://` reference into the named profile,
+credential in DeLoSecrets, maps only its `op://` reference into the named profile,
 and records safe identity metadata in `role.yaml` and the registry. Hermes'
 scoped runtime lock remains a second line of defense against duplicate pollers.
 
-A token the operator already stored in 1Password is adopted by reference
+A token the operator already stored in DeLoSecrets is adopted by reference
 instead of pasted: run `.scripts/30-telegram.sh` with
 `TELEGRAM_BOT_TOKEN_REF=op://DeLoSecrets/<item-uuid>/<field>` (the operator's
 id is always allowed; `TELEGRAM_ALLOWED_USERS` adds others). The token is read through
@@ -223,7 +258,7 @@ bot token; provisioning rejects token reuse and a verified bot identity already
 owned by another registry entry.
 
 The bot token is verified through Slack's read-only `auth.test` endpoint.
-Credentials live only in 1Password; the named profile contains `op://`
+Credentials live only in DeLoSecrets; the named profile contains `op://`
 references under `secrets.onepassword.env`. The shared `~/.hermes/.env`,
 `fleet.env`, ignored `runtime/.env`, `role.yaml`, and fleet registry never
 contain Slack tokens. The non-secret allowed-user policy may be inherited from
