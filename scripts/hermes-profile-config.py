@@ -128,14 +128,25 @@ SKIP = {"33god-pm.bak"}
 LIST_PATCH_KEY = "x-pjangler-merge"
 
 
-def _plain_deep_merge(base: dict, override: dict) -> dict:
-    """Hermes-compatible recursive merge without template directives."""
+def _plain_deep_merge(base: dict, override: dict, path: str = "") -> dict:
+    """Hermes-compatible recursive merge without template directives.
+
+    A delta may not replace a base mapping with a list or scalar: Hermes then rejects the whole
+    profile (delonet-director, 2026-12-06: `plugins: [x]` over the base `plugins:` mapping). Add to
+    a base list with ``x-pjangler-merge.list_patches`` instead.
+    """
     result = copy.deepcopy(base)
     for key, value in override.items():
+        where = f"{path}.{key}" if path else str(key)
         if key in result and isinstance(result[key], dict) and isinstance(value, dict):
-            result[key] = _plain_deep_merge(result[key], value)
+            result[key] = _plain_deep_merge(result[key], value, where)
         elif key in result and isinstance(result[key], dict) and value is None:
             continue
+        elif key in result and isinstance(result[key], dict):
+            raise ValueError(
+                f"delta replaces the base mapping {where} with a {type(value).__name__}; "
+                f"override its keys, or add to a list under it with {LIST_PATCH_KEY}.list_patches "
+                f"(e.g. {where}.enabled: {{add: [...]}})")
         else:
             result[key] = copy.deepcopy(value)
     return result
