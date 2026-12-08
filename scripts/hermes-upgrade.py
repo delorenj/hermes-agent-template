@@ -408,6 +408,13 @@ def failed_files(text: str) -> list[str]:
     return sorted(set(re.findall(r"\]\s+✗\s+(tests/\S+?\.py)\b", text)))
 
 
+def failed_ids(text: str) -> list[str]:
+    """pytest short-summary ids the runner echoes: `FAILED tests/x.py::test_y` and, for a file that cannot
+    be collected, `ERROR tests/x.py`. Comparing ids (not files) keeps a collection error on the old fork from
+    hiding a real test failure on the candidate."""
+    return sorted(set(re.findall(r"(?:FAILED|ERROR) (tests/[^\s]+?\.py(?:::[^\s]+)?)", text)))
+
+
 def run_tests(tree: Path, files: list[str], run: Run, tag: str, timeout: int = 7200) -> dict[str, Any]:
     """scripts/run_tests.sh keeps per-file subprocess isolation. Returns {failed: [files], rc, tail}."""
     if not files:
@@ -416,7 +423,8 @@ def run_tests(tree: Path, files: list[str], run: Run, tag: str, timeout: int = 7
     text = r.stdout + r.stderr
     (run.dir / f"tests-{tag}.log").write_text(text)
     failed = failed_files(text)
-    return {"failed": failed, "rc": r.returncode, "tail": "\n".join(text.strip().splitlines()[-6:])}
+    return {"failed": failed, "ids": failed_ids(text), "rc": r.returncode,
+            "tail": "\n".join(text.strip().splitlines()[-6:])}
 
 
 def worktree(g: Git, name: str, ref: str) -> Path:
@@ -443,7 +451,8 @@ def gate_g2(ctx: dict) -> tuple[bool, str]:
         return True, f"{len(files)} fork test files pass"
     base_tree = worktree(g, "base", f"{FORK}/main")
     base = run_tests(base_tree, res["failed"] or files, run, "g2-baseline")
-    new = sorted(set(res["failed"]) - set(base["failed"]))
+    new_ids = sorted(set(res["ids"]) - set(base["ids"]))
+    new = new_ids or sorted(set(res["failed"]) - set(base["failed"]))
     if base["rc"] != 0 and not base["failed"]:
         return False, f"the baseline run on the old fork failed without naming a file (rc={base['rc']}): not a usable baseline\n{base['tail']}"
     if not new and res["failed"]:

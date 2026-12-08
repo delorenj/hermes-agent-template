@@ -124,6 +124,13 @@ def test_failed_files_ignores_the_progress_counters():
     assert hu.failed_files(text) == ["tests/agent/test_y.py", "tests/hermes_cli/test_x.py"]
 
 
+def test_failed_ids_see_a_test_failure_behind_a_collection_error():
+    cand = "  FAILED tests/agent/test_a.py::test_one - boom\n  ERROR tests/x/test_b.py\n"
+    base = "  ERROR tests/agent/test_a.py\n  ERROR tests/x/test_b.py\n"
+    new = set(hu.failed_ids(cand)) - set(hu.failed_ids(base))
+    assert new == {"tests/agent/test_a.py::test_one"}
+
+
 def git(path, *args):
     r = subprocess.run(["git", "-C", str(path), *args], text=True, capture_output=True, check=True)
     return r.stdout.strip()
