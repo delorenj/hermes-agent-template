@@ -10,6 +10,12 @@ fleet_owned_keys:
   - key: delegation.max_iterations
     reason: "caps delegated subagent loops; upstream config migration v57 removes it, which makes subagents unbounded"
     ticket: HERMES-10
+  - key: updates.check
+    value: false
+    reason: "the fleet updates through the weekly hermes-upgrade job; the passive 'Update available - run hermes update' banner points at the one command that detaches the install"
+  - key: plugins.auto_apply
+    value: false
+    reason: "plugin updates arrive with the weekly merge, never on their own cadence"
 
 # Extras the live dependency generation carries that a candidate may have dropped.
 #   name: null        the fleet accepts the drop

@@ -1054,6 +1054,16 @@ def cmd_rollback(a: argparse.Namespace) -> int:
     return run.finish("rolled-back" if detail == "ok" else "rollback-failed", 0 if detail == "ok" else 1, detail=detail)
 
 
+DEPLOY_DRIFT = re.compile(r"booted from|detached|install is|install HEAD|install main|update custody|profile configs?:|!= base\+delta|not an ancestor", re.I)
+
+
+def classify_drift(lines: list[str]) -> tuple[list[str], list[str]]:
+    """Fleet drift lines the deploy itself can cause (code sha, install state, profile config) fail the soak;
+    standing fleet drift (first-turn memory, provider assets, ...) has its own tickets and never reddens it."""
+    drift = [ln.strip() for ln in lines if ln.startswith("DRIFT")]
+    return [ln for ln in drift if DEPLOY_DRIFT.search(ln)], [ln for ln in drift if not DEPLOY_DRIFT.search(ln)]
+
+
 def cmd_soak(a: argparse.Namespace) -> int:
     """Error deltas between the window after the last deploy and the same-length window before it, then the
     fleet drift report. Hard signals (a crash loop) and soft ones are reported, never silently green."""
@@ -1078,7 +1088,11 @@ def cmd_soak(a: argparse.Namespace) -> int:
         print("soak: no deploy recorded; drift report only")
     r = sh([sys.executable, str(HERE / "hermes-drift-report.py"), "fleet"], timeout=900)
     print((r.stdout + r.stderr).strip()[-1500:])
-    if r.returncode != 0:
+    related, other = classify_drift((r.stdout + r.stderr).splitlines())
+    findings += [f"deploy-related drift: {ln}" for ln in related]
+    if other:
+        print(f"soak: {len(other)} fleet drift item(s) unrelated to the deploy (owned by their own tickets), not a soak finding")
+    if r.returncode not in (0, 1):
         findings.append(f"fleet drift report exit {r.returncode}")
     if findings:
         print("SOAK FINDINGS:\n- " + "\n- ".join(findings))

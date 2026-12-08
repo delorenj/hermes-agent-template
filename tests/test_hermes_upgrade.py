@@ -101,6 +101,19 @@ def test_dotted_helpers_round_trip():
     assert hu.flatten(d) == {"delegation.max_iterations": 250, "delegation.x.y": 1}
 
 
+def test_soak_drift_classifier_splits_deploy_related_from_standing_drift():
+    lines = [
+        "INFO fine",
+        "DRIFT 53 desk(s) lack first-turn memory (a, b): run memory-recall",
+        "DRIFT the running gateway booted from a4a2182820 but the install is at 382e937c49 (restart)",
+        "DRIFT fleet-sync: 181 drift items on 51 desks (2 MANUAL)",
+        "DRIFT install is DETACHED at abc",
+    ]
+    related, other = hu.classify_drift(lines)
+    assert len(related) == 2 and "booted from" in related[0] and "DETACHED" in related[1]
+    assert len(other) == 2
+
+
 def git(path, *args):
     r = subprocess.run(["git", "-C", str(path), *args], text=True, capture_output=True, check=True)
     return r.stdout.strip()
