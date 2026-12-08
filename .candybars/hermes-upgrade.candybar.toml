@@ -1,0 +1,13 @@
+[candybar]
+name = "hermes-upgrade"
+description = "Weekly gated upstream update of the Hermes fork: newest settled stable tag merged into delorenj/main, gates G1-G7, one gateway restart, auto-rollback. A clean week costs no LLM tokens; a conflict files one HERMES ticket."
+tags = ["hermes", "upgrade"]
+schedule = "0 3 * * 0"
+timezone = "America/New_York"
+enabled = false
+
+[candybar.runner]
+kind = "exec"
+argv = ["/usr/bin/python3", "-B", "scripts/hermes-upgrade.py", "run"]
+timeout_s = 14400
+on_failure = ["/home/delorenj/.local/bin/ntfy-alert", "--title", "hermes-upgrade candybar failed", "--priority", "high", "hermes-upgrade run exited non-zero; see ~/.local/state/hermes-upgrade/last.json"]

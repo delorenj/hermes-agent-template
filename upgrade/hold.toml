@@ -1,0 +1,8 @@
+# A hold skips one upstream release tag in the weekly hermes-upgrade. It is a temporary bandage, never a
+# pin: every entry names why and the ticket whose completion removes it. hermes-upgrade fails to start on
+# an entry without both. A rollback adds the failed tag here with its urgent ticket.
+#
+# [[hold]]
+# tag = "v1.2.3"
+# reason = "what is wrong with this release for the fleet"
+# ticket = "HERMES-123"

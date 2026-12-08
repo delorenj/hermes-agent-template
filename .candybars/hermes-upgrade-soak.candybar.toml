@@ -1,0 +1,13 @@
+[candybar]
+name = "hermes-upgrade-soak"
+description = "Monday soak verifier for the weekly hermes-upgrade: gateway error deltas since the last deploy, then the fleet drift report; exits non-zero (ntfy) on a finding"
+tags = ["hermes", "upgrade", "drift"]
+schedule = "0 9 * * 1"
+timezone = "America/New_York"
+enabled = false
+
+[candybar.runner]
+kind = "exec"
+argv = ["/usr/bin/python3", "-B", "scripts/hermes-upgrade.py", "soak"]
+timeout_s = 1800
+on_failure = ["/home/delorenj/.local/bin/ntfy-alert", "--title", "hermes-upgrade soak finding", "--priority", "high", "hermes-upgrade soak reported findings; see candybar history hermes-upgrade-soak"]

@@ -66,8 +66,8 @@ def fork_report(max_days: int, max_commits: int) -> tuple[list[str], list[str]]:
     if head != fork:
         ahead = git("rev-list", "--count", f"{fork}..{head}")
         behind = git("rev-list", "--count", f"{head}..{fork}")
-        drift.append(f"install HEAD {head[:10]} != {FORK_REMOTE}/main {fork[:10]} ({ahead} ahead, {behind} behind): deploy per /hermes-sync step 7")
-    fork_only = int(git("rev-list", "--count", f"{UPSTREAM_REMOTE}/main..{fork}"))
+        drift.append(f"install HEAD {head[:10]} != {FORK_REMOTE}/main {fork[:10]} ({ahead} ahead, {behind} behind): the weekly hermes-upgrade job deploys by fast-forward; if a deploy was interrupted run `hermes-upgrade.py status`")
+    fork_only = int(git("rev-list", "--no-merges", "--count", f"{UPSTREAM_REMOTE}/main..{fork}"))
     if fork_only == 0:
         drift.append(f"{FORK_REMOTE}/main has no commits above {UPSTREAM_REMOTE}/main: the fork's changes are gone")
     custody = (INSTALL / "hermes_cli" / "update_fork_custody.py").exists()
@@ -80,7 +80,7 @@ def fork_report(max_days: int, max_commits: int) -> tuple[list[str], list[str]]:
     lag_days = (up_date - base_date).days
     info.append(f"fork {fork[:10]}: {fork_only} fork-only commits on upstream base {base[:10]} ({base_date:%Y-%m-%d}); upstream is {trailing} commits / {lag_days} days ahead")
     if trailing > max_commits or lag_days > max_days:
-        drift.append(f"fork trails upstream by {trailing} commits / {lag_days} days (limits {max_commits} / {max_days}): run /hermes-sync in an agent session")
+        drift.append(f"fork trails upstream by {trailing} commits / {lag_days} days (limits {max_commits} / {max_days}): the weekly hermes-upgrade job takes the newest settled stable tag (`candybar show hermes-upgrade`; by hand: /hermes-sync)")
     return drift, info
 
 

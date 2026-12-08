@@ -1,0 +1,136 @@
+"""hermes-upgrade.py: the pure parts of the weekly gated upstream update (tag selection,
+conflict mapping, holds, candidate validity, dotted config helpers). The gates and the deploy
+swap are proven by dry runs against a real candidate, not here."""
+from __future__ import annotations
+
+import importlib.util
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).parents[1]
+SPEC = importlib.util.spec_from_file_location("hermes_upgrade", ROOT / "scripts" / "hermes-upgrade.py")
+hu = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(hu)
+
+DAY = 86400.0
+NOW = 1_000_000_000.0
+
+
+def tags(*pairs):
+    return [{"name": n, "ts": NOW - age * DAY} for n, age in pairs]
+
+
+def pick(ts, holds=(), ancestors=None, min_h=24):
+    return hu.pick_tag(ts, NOW, min_h * 3600, list(holds), lambda n: ancestors is None or n in ancestors)
+
+
+def test_pick_newest_settled_stable_tag():
+    t, why = pick(tags(("v1.0.0", 3), ("v0.9.0", 10)))
+    assert t["name"] == "v1.0.0"
+
+
+def test_calver_and_prerelease_names():
+    t, _ = pick(tags(("v2026.9.24", 5), ("v1.0.0-rc1", 1), ("nightly", 0.1)))
+    assert t["name"] == "v2026.9.24"
+
+
+def test_fresh_newest_tag_waits_instead_of_falling_back_to_an_older_one():
+    # v1.0.0 is 6h old: the settling window. Taking v0.9.0 would walk backwards, so the week is a no-op.
+    t, why = pick(tags(("v1.0.0", 0.25), ("v0.9.0", 10)))
+    assert t is None and "settling window" in why
+
+
+def test_newer_tag_inside_window_defers_everything():
+    # v1.0.1 is 2h old: a patch release is landing, so even the settled v1.0.0 waits
+    t, why = pick(tags(("v1.0.1", 0.08), ("v1.0.0", 3)))
+    assert t is None and "settling window" in why
+
+
+def test_held_tag_is_skipped_and_does_not_block_older():
+    t, _ = pick(tags(("v1.0.0", 3), ("v0.9.0", 10)), holds=[{"tag": "v1.0.0"}])
+    assert t["name"] == "v0.9.0"
+
+
+def test_held_fresh_tag_does_not_trigger_the_window():
+    t, _ = pick(tags(("v1.0.1", 0.05), ("v1.0.0", 3)), holds=[{"tag": "v1.0.1"}])
+    assert t["name"] == "v1.0.0"
+
+
+def test_tag_not_on_upstream_main_is_skipped():
+    t, _ = pick(tags(("v1.1.0", 5), ("v1.0.0", 9)), ancestors={"v1.0.0"})
+    assert t["name"] == "v1.0.0"
+
+
+def test_nothing_eligible():
+    t, why = pick(tags(("v1.0.0", 0.1)))
+    assert t is None and why
+
+
+def test_map_conflicts_by_path_dir_and_glob():
+    rows = [
+        {"id": "F1", "status": "retained", "paths": ["gateway/run.py", "gateway/platforms/"]},
+        {"id": "F2", "status": "upstream-pr", "paths": ["tools/*.py"]},
+        {"id": "F3", "status": "adopted-upstream", "paths": ["cli.py"]},
+    ]
+    m = hu.map_conflicts(["gateway/run.py", "gateway/platforms/slack.py", "tools/calls.py", "cli.py", "x.py"], rows)
+    assert m == {"gateway/run.py": ["F1"], "gateway/platforms/slack.py": ["F1"],
+                 "tools/calls.py": ["F2"], "cli.py": [], "x.py": []}
+
+
+def test_holds_need_reason_and_ticket(tmp_path, monkeypatch):
+    monkeypatch.setattr(hu, "UPGRADE_DIR", tmp_path)
+    (tmp_path / "hold.toml").write_text('[[hold]]\ntag = "v1.0.0"\nreason = "x"\n')
+    with pytest.raises(SystemExit):
+        hu.load_holds()
+    (tmp_path / "hold.toml").write_text('[[hold]]\ntag = "v1.0.0"\nreason = "x"\nticket = "HERMES-1"\n')
+    assert hu.load_holds()[0]["tag"] == "v1.0.0"
+
+
+def test_shipped_hold_file_is_valid():
+    hu.load_holds()  # the committed template must parse
+
+
+def test_dotted_helpers_round_trip():
+    d: dict = {}
+    hu.dotted_set(d, "delegation.max_iterations", 250)
+    hu.dotted_set(d, "delegation.x.y", 1)
+    assert hu.dotted_get(d, "delegation.max_iterations") == 250
+    assert hu.dotted_get(d, "delegation.nope", "dflt") == "dflt"
+    assert hu.flatten(d) == {"delegation.max_iterations": 250, "delegation.x.y": 1}
+
+
+def git(path, *args):
+    r = subprocess.run(["git", "-C", str(path), *args], text=True, capture_output=True, check=True)
+    return r.stdout.strip()
+
+
+def commit(path, name):
+    (path / name).write_text(name)
+    git(path, "add", name)
+    git(path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", name)
+    return git(path, "rev-parse", "HEAD")
+
+
+def test_candidate_is_current_accepts_linear_followups_and_rejects_stale(tmp_path):
+    subprocess.run(["git", "init", "-q", "-b", "main", str(tmp_path)], check=True)
+    base = commit(tmp_path, "base")
+    git(tmp_path, "checkout", "-q", "-b", "up")
+    tag = commit(tmp_path, "up1")
+    git(tmp_path, "checkout", "-q", "main")
+    fork = commit(tmp_path, "fork1")
+    git(tmp_path, "checkout", "-q", "-b", "cand")
+    git(tmp_path, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "-m", "m", tag)
+    g = hu.Git(tmp_path)
+    assert hu.candidate_is_current(g, "cand", fork, tag)
+    commit(tmp_path, "inventory-fix")  # a resolver's follow-up commit keeps it current
+    assert hu.candidate_is_current(g, "cand", fork, tag)
+    fork2 = commit_on(tmp_path, "main", "fork2")  # fork main moved: the candidate is stale
+    assert not hu.candidate_is_current(g, "cand", fork2, tag)
+    assert base
+
+
+def commit_on(path, branch, name):
+    git(path, "checkout", "-q", branch)
+    return commit(path, name)
