@@ -526,6 +526,11 @@ def project(request, check):
         # Hold the whole injection near the single-bank default (4096 tokens) instead of letting each added
         # bank multiply it: a six-bank desk measured 98k chars (339 bullets) on one first message.
         memory["recall_max_tokens"] = r.recall_max_tokens_for(len(recall_extra))
+        # The token cap is a CEILING, not a target: without a relevance floor the plugin pads every bank up to it
+        # even when nothing matches (2026-12-08, Penny: 79 of 79 results scored reranker 0.0 on a question her
+        # bank knew nothing about). The floor drops what the cross-encoder scores as unrelated, so an off-topic
+        # turn injects nothing and the cap is spent only on relevant memories. setdefault: an owner's floor survives.
+        memory.setdefault("recall_min_scores", {"reranker": 0.1})
         memory["bank_mission"] = bank_mission_for(request)
         # Plugin/voice parity with the PM path (20-runtime-repo.sh): the same
         # fleet.vox_* defaults, the same delta transform (voice-config.py), the

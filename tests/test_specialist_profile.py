@@ -63,6 +63,7 @@ def test_project_refresh_noop_and_preservation(tmp_path):
     assert (fleet / "config.yaml").read_bytes() == base
     assert json.loads((profile / "hindsight/config.json").read_text())["bank_id"] == "agent-specialist"
     assert json.loads((profile / "hindsight/config.json").read_text())["recall_types"] == ["world", "experience", "observation"]
+    assert json.loads((profile / "hindsight/config.json").read_text())["recall_min_scores"] == {"reranker": 0.1}
     (profile / "handwritten.md").write_text("keep")
     metadata = yaml.safe_load((profile / "profile.yaml").read_text())
     metadata["config"]["operator_note"] = "keep"
@@ -209,6 +210,18 @@ def test_memory_recall_type_override_survives_refresh_and_noop(tmp_path, recall_
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["changed"] == []
     assert snapshot(profile) == before
+
+
+def test_recall_floor_override_survives_refresh(tmp_path):
+    _, profile, request, env = fixture(tmp_path)
+    assert run(request, env).returncode == 0
+    path = profile / "hindsight/config.json"
+    memory = json.loads(path.read_text())
+    memory["recall_min_scores"] = {"reranker": 0.25}
+    path.write_text(json.dumps(memory))
+    request["charter"]["purpose"] = "Updated charter"
+    assert run(request, env).returncode == 0
+    assert json.loads(path.read_text())["recall_min_scores"] == {"reranker": 0.25}
 
 
 @pytest.mark.parametrize("name", ["config.delta.yaml", "profile.yaml", "hindsight/config.json"])
