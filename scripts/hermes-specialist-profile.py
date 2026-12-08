@@ -282,6 +282,10 @@ def member_consumer(profile: str) -> str:
     return f"hermes-{profile[:keep].rstrip('-_')}-{suffix}"
 
 
+RECALL_TOTAL_TOKENS = 4096  # the plugin's own single-bank default, now shared by all of an agent's banks
+RECALL_FLOOR_TOKENS = 512   # never starve a bank below a useful handful of memories
+
+
 def workspaces_of(request, desk: Path):
     """Declared working roots as ABSOLUTE paths (a leading ~/ expands on this host), desk first.
 
@@ -518,6 +522,10 @@ def project(request, check):
         # SOUL's "recall scope" is the runtime's; the mission tells Hindsight what this bank is for.
         memory["recall_sync"] = True
         memory["recall_additional_banks"] = recall_extra
+        # The plugin spends recall_max_tokens PER BANK on every recall, and recall_sync recalls every turn.
+        # Hold the whole injection near the single-bank default (4096 tokens) instead of letting each added
+        # bank multiply it: a six-bank desk measured 98k chars (339 bullets) on one first message.
+        memory["recall_max_tokens"] = max(RECALL_FLOOR_TOKENS, RECALL_TOTAL_TOKENS // (1 + len(recall_extra)))
         memory["bank_mission"] = bank_mission_for(request)
         # Plugin/voice parity with the PM path (20-runtime-repo.sh): the same
         # fleet.vox_* defaults, the same delta transform (voice-config.py), the
