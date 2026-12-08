@@ -395,6 +395,20 @@ if [[ -f "$PROFILE_RENDERER" ]]; then
     || warn "    could not record the identity bank template; run hermes-profile-config.py memory-template --profile $PROFILE_NAME"
 fi
 
+# First-turn memory. The Hindsight plugin recalls from the PREVIOUS turn's query unless recall_sync
+# is true, so turn 1 of every new session (and every oneshot) got no memory-context. memory-recall
+# writes recall_sync, the project's bank (and the platform bank for a 33GOD component), a
+# bank_mission and the one shared recall token budget into the desk's hindsight/config.json.
+# The registry row is not written until step 80, so the checkout is passed explicitly here;
+# fleet-sync re-runs this per agent and converges anything that moves later.
+if [[ -f "$PROFILE_RENDERER" ]]; then
+  RECALL_ARGS=(--profile "$PROFILE_NAME")
+  [[ -z "$PROJECT_PATH" ]] || RECALL_ARGS+=(--project-path "$PROJECT_PATH")
+  python3 "$PROFILE_RENDERER" memory-recall "${RECALL_ARGS[@]}" >/dev/null \
+    && log "    recorded first-turn memory (recall_sync + project banks) in the desk's hindsight/config.json" \
+    || warn "    could not record first-turn memory; run hermes-profile-config.py memory-recall --profile $PROFILE_NAME"
+fi
+
 # Render config.yaml from base + delta when the renderer is available. Without
 # it the profile still boots (Hermes reads whatever config.yaml exists), but it
 # is not yet under inheritance and `pj audit` will say so.

@@ -13,11 +13,11 @@ import yaml
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/hermes-profile-config.py"
 COMMANDS = (
     "init", "render", "check", "repin", "expected", "absorb", "status",
-    "skills-policy", "memory-pin", "memory-template", "memory-endpoint", "project-skills",
+    "skills-policy", "memory-pin", "memory-template", "memory-endpoint", "memory-recall", "project-skills",
 )
 WRITERS = (
     "init", "render", "repin", "absorb", "skills-policy", "memory-pin",
-    "memory-template", "memory-endpoint", "project-skills",
+    "memory-template", "memory-endpoint", "memory-recall", "project-skills",
 )
 BAD_NAMES = (
     "", " ", " desk", "desk ", ".", "..", "../outside", "desk/../outside",

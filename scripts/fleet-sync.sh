@@ -732,6 +732,29 @@ while IFS=$'\x1f' read -r agent_id role_dir profile_name consumer_unit employmen
   # raw unit restart; neither belongs here. 70-systemd.sh retires a
   # leftover per-agent unit at provision time.
 
+  # 3c. First-turn memory. The Hindsight plugin recalls from the previous turn's query unless
+  # recall_sync is true, so turn 1 of every new session and every oneshot got no memory-context.
+  # memory-recall owns recall_sync, the project banks and the shared token budget in
+  # hindsight/config.json. No `changed=1`: the plugin reads that file when a session starts, so
+  # this never asks for a gateway restart.
+  if [[ -d "$profile_dir" && ! -L "$profile_dir" && -f "$profile_dir/hindsight/config.json" ]]; then
+    recall_out="$(HERMES_FLEET_HOME="$FLEET_HOME" python3 "$PROFILE_CONFIG_TOOL" memory-recall --profile "$profile_name" --check 2>&1 || true)"
+    if grep -q '^set ' <<<"$recall_out"; then
+      if [[ $APPLY -eq 1 ]]; then
+        if HERMES_FLEET_HOME="$FLEET_HOME" python3 "$PROFILE_CONFIG_TOOL" memory-recall --profile "$profile_name" >/dev/null 2>&1; then
+          note "$agent_id" FIXED "first-turn memory recorded (recall_sync + project banks)"
+          FIXED=$((FIXED + 1))
+        else
+          note "$agent_id" DRIFT "memory-recall failed; run hermes-profile-config.py memory-recall --profile $profile_name"
+          DRIFT=$((DRIFT + 1))
+        fi
+      else
+        note "$agent_id" DRIFT "first-turn memory not set (recall_sync/project banks): hermes-profile-config.py memory-recall --profile $profile_name"
+        DRIFT=$((DRIFT + 1))
+      fi
+    fi
+  fi
+
   # 4. role.yaml binds the registry profile name.
   role_yaml="$role_dir/role.yaml"
   # Quoted ("x" / 'x') and a trailing comment are the same binding: Flume writes the quoted form, and

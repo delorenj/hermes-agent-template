@@ -50,6 +50,8 @@ Commands:
     status   show each profile's delta size and drift state.
     skills-policy  enforce a named desk's strict loadout under the shared lock.
     project-skills bind proven PM projects through the pinned runtime adapter.
+    memory-recall  first-turn memory for every non-specialist desk (recall_sync, project banks,
+             one shared token budget) in hindsight/config.json; --check is the drift gate.
 
 Backups are written to ~/.hermes/.profile-config-backups/<timestamp>/<profile>/
 -- deliberately NOT beside the file. Selection requires existing real profile
@@ -1206,6 +1208,204 @@ def cmd_memory_endpoint(args) -> int:
     return 0
 
 
+# ---------------------------------------------------------------------------
+# First-turn memory (recall continuity) for every desk that is not a portable specialist.
+#
+# The Hindsight plugin recalls on turn N from the query of turn N-1 unless recall_sync is true, so
+# turn 1 of every new session, and every oneshot, got NO memory-context. Portable specialists get
+# the fix from the Flume projection (hermes-specialist-profile.py). Every other desk (repo PMs,
+# directors, tutors, gateway desks) is generated HERE, by memory-recall, which hire step 10 and
+# fleet-sync both run, so an existing desk converges and a new one is born right.
+#
+# The token budget is ONE number. The plugin spends recall_max_tokens PER BANK on every recall and
+# recall_sync recalls every turn, so the budget is the plugin's single-bank default shared by all
+# of a desk's banks (the same rule and the same numbers the Flume specialist projection uses).
+# Override fleet-wide in config.toml [hindsight] recall_total_tokens / recall_floor_tokens.
+# ---------------------------------------------------------------------------
+RECALL_TOTAL_TOKENS = 4096  # the plugin's own single-bank default, shared by all of a desk's banks
+RECALL_FLOOR_TOKENS = 512   # never starve a bank below a useful handful of memories
+PLATFORM_BANK = "33GOD"     # exact case; every component repo under ~/code/33GOD recalls it too
+SPECIALIST_MARKER = "specialist-projection.json"
+GENERATED_MISSION_PREFIX = "Long-term memory of "
+
+
+def _configured_recall_budget() -> tuple[int, int]:
+    """``(total, floor)`` from config.toml ``[hindsight]``, else the module defaults."""
+    total, floor = RECALL_TOTAL_TOKENS, RECALL_FLOOR_TOKENS
+    path = _template_config_path()
+    if path.is_file():
+        try:
+            import tomllib
+            section = tomllib.loads(path.read_text(encoding="utf-8")).get("hindsight") or {}
+        except ImportError:
+            section = {}
+        except Exception as exc:
+            sys.exit(f"FATAL: cannot parse {path}: {exc}")
+        for key, label in (("recall_total_tokens", "total"), ("recall_floor_tokens", "floor")):
+            value = section.get(key)
+            if value is None:
+                continue
+            if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+                sys.exit(f"FATAL: {path}: [hindsight] {key} must be a positive integer")
+            if label == "total":
+                total = value
+            else:
+                floor = value
+    return total, floor
+
+
+def recall_max_tokens_for(extra_banks: int) -> int:
+    """Per-bank ``recall_max_tokens`` that holds a desk's whole injection near the shared total."""
+    total, floor = _configured_recall_budget()
+    return max(floor, total // (1 + extra_banks))
+
+
+def _live_hindsight_banks() -> list[str] | None:
+    """Every bank the Hindsight API knows, exact case; None when it cannot be listed.
+
+    ``HINDSIGHT_BANKS_FILE`` (one name per line) stands in for the CLI in tests and offline runs.
+    """
+    import subprocess
+
+    override = os.environ.get("HINDSIGHT_BANKS_FILE")
+    if override:
+        try:
+            return [line.strip() for line in Path(override).read_text(encoding="utf-8").splitlines() if line.strip()]
+        except OSError:
+            return None
+    try:
+        out = subprocess.run(["hindsight", "bank", "list"], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    banks = [line.strip()[2:].strip() for line in out.stdout.splitlines() if line.strip().startswith("- ")]
+    return banks or None
+
+
+def _resolve_live_bank(name: str, live: list[str]) -> str | None:
+    """The live spelling of *name*: exact match, else the one case-insensitive match, else None."""
+    if name in live:
+        return name
+    folded = [bank for bank in live if bank.lower() == name.lower()]
+    return folded[0] if len(folded) == 1 else None
+
+
+def _desk_recall_candidates(pdir: Path, payload: dict, project_path: str | None) -> tuple[list[str], str]:
+    """``(candidate recall-only banks, project bank name)`` for a desk, before live validation.
+
+    Order: the registry's declared recall banks (minus the desk's own bank), the project's bank
+    (basename of its checkout, exact case: the same rule the repo's own hooks use), then the
+    platform bank for a component under ~/code/33GOD.
+    """
+    row = _registry_row(pdir.name) or {}
+    own = str(payload.get("bank_id") or "")
+    declared = ((row.get("hindsight") or {}).get("recall_banks") or []) if isinstance(row.get("hindsight"), dict) else []
+    raw_path = (project_path or str(row.get("project_path") or "")).strip()
+    project_bank = ""
+    candidates = [bank for bank in declared if isinstance(bank, str)]
+    if raw_path:
+        resolved = Path(raw_path).expanduser()
+        project_bank = resolved.name
+        candidates.append(project_bank)
+        platform_root = Path.home() / "code" / PLATFORM_BANK
+        if platform_root in resolved.parents or resolved == platform_root:
+            candidates.append(PLATFORM_BANK)
+    return [bank for bank in dict.fromkeys(candidates) if bank and bank != own], project_bank
+
+
+def _desk_bank_mission(pdir: Path, project_bank: str) -> str:
+    """A mission derived from the desk's own metadata, in the specialist projection's wording."""
+    meta = {}
+    try:
+        meta = yaml.safe_load((pdir / "profile.yaml").read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        pass
+    row = _registry_row(pdir.name) or {}
+    display = str(meta.get("display_name") or row.get("display_name") or pdir.name)
+    role = str(meta.get("role") or row.get("role") or "")
+    purpose = " ".join(str(meta.get("description") or row.get("purpose") or "").split()).rstrip(".")
+    if len(purpose) > 300:
+        purpose = purpose[:297].rstrip() + "..."
+    role_part = f" ({role})" if role else ""
+    purpose_part = f" Purpose: {purpose}." if purpose else ""
+    project_part = f" Project memory lives in the {project_bank} bank." if project_bank else ""
+    return (f"{GENERATED_MISSION_PREFIX}{display}{role_part}.{purpose_part}{project_part} "
+            "Keep durable facts, decisions, where the work lives and the state of ongoing work; "
+            "leave out routine run receipts and status noise.")
+
+
+def cmd_memory_recall(args) -> int:
+    """Give every non-specialist desk first-turn memory: recall_sync plus its project banks.
+
+    Writes ``recall_sync``, ``recall_additional_banks``, ``recall_max_tokens`` and ``bank_mission``
+    into ``<profile>/hindsight/config.json`` and touches nothing else there. Portable specialists
+    (those carrying ``specialist-projection.json``) are skipped: the Flume projection owns them.
+    Banks are validated against the live Hindsight list, case-preservingly, so a repo whose bank
+    does not exist yet is left out until it does (re-run, or fleet-sync, picks it up).
+    ``--project-path`` names the checkout when the registry row is not written yet (hire step 10).
+    ``--check`` exits 1 when any desk differs, for fleet-sync and the drift report.
+    """
+    import json
+
+    if args.project_path and not args.profile:
+        sys.exit("FATAL: --project-path requires --profile; one checkout cannot be applied to every desk")
+    live = _live_hindsight_banks()
+    if live is None:
+        print("WARN: cannot list Hindsight banks; leaving every desk's recall config as it is", file=sys.stderr)
+        return 1 if args.check else 0
+    changed = skipped = 0
+    for pdir in _select(args):
+        target = pdir / "hindsight" / "config.json"
+        if (pdir / SPECIALIST_MARKER).exists():
+            print(f"skip {pdir.name:34s} (portable specialist: the Flume projection owns its recall config)")
+            skipped += 1
+            continue
+        if not target.is_file() or target.is_symlink():
+            print(f"skip {pdir.name:34s} (no pinned hindsight/config.json; run memory-pin first)")
+            skipped += 1
+            continue
+        try:
+            payload = json.loads(target.read_text(encoding="utf-8"))
+        except Exception as exc:
+            sys.exit(f"FATAL: {target} is not valid JSON: {exc}")
+        if not isinstance(payload, dict):
+            sys.exit(f"FATAL: {target} is not a JSON object")
+        wanted, project_bank = _desk_recall_candidates(pdir, payload, args.project_path)
+        banks, missing = [], []
+        for name in wanted:
+            resolved = _resolve_live_bank(name, live)
+            (banks if resolved else missing).append(resolved or name)
+        banks = [bank for bank in dict.fromkeys(banks) if bank != payload.get("bank_id")]
+        desired = {"recall_sync": True, "recall_additional_banks": banks,
+                   "recall_max_tokens": recall_max_tokens_for(len(banks))}
+        current_mission = str(payload.get("bank_mission") or "")
+        if not current_mission or current_mission.startswith(GENERATED_MISSION_PREFIX):
+            live_project = _resolve_live_bank(project_bank, live) if project_bank else None
+            desired["bank_mission"] = _desk_bank_mission(pdir, live_project or "")
+        diff = {key: value for key, value in desired.items() if payload.get(key) != value}
+        note = f" (no bank yet, left out: {', '.join(missing)})" if missing else ""
+        if not diff:
+            print(f"ok   {pdir.name:34s} recall_sync=true banks={banks} max_tokens={desired['recall_max_tokens']}{note}")
+            continue
+        print(f"set  {pdir.name:34s} {sorted(diff)} banks={banks} max_tokens={desired['recall_max_tokens']}{note}")
+        changed += 1
+        if args.dry_run or args.check:
+            continue
+        payload.update(desired)
+        fd, tmp = tempfile.mkstemp(prefix=".config.", suffix=".json", dir=str(target.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(payload, indent=2) + "\n")
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, target)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+    print(f"\nchanged {changed}, skipped {skipped}" + (" (check: drift)" if args.check and changed else ""))
+    return 1 if args.check and changed else 0
+
+
 def _ensure_runtime_ignored(path: Path) -> None:
     """Keep a pinned config out of any repo that happens to contain it.
 
@@ -1296,6 +1496,8 @@ def main() -> int:
          "record the bank template the Hindsight provider imports into an unsteered identity bank"),
         ("memory-endpoint", cmd_memory_endpoint,
          "record the fleet Hindsight api_url in each desk's hindsight/config.json (no url = vendor cloud 401s)"),
+        ("memory-recall", cmd_memory_recall,
+         "first-turn memory for every non-specialist desk: recall_sync, project banks, one shared token budget"),
     ]:
         p = sub.add_parser(name, help=helptext)
         p.add_argument("--profile", help="operate on one profile (default: all)")
@@ -1328,6 +1530,16 @@ def main() -> int:
             "--api-url",
             help="memory-endpoint: Hindsight API URL (default: config.toml [hindsight] api_url, "
             "else https://api.hs.delo.sh)",
+        )
+        p.add_argument(
+            "--project-path",
+            help="memory-recall: the desk's project checkout when the registry row is not written yet "
+            "(requires --profile)",
+        )
+        p.add_argument(
+            "--check",
+            action="store_true",
+            help="memory-recall: write nothing, exit 1 when any desk's recall config differs",
         )
         p.add_argument(
             "--delta-file",

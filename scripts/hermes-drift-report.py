@@ -168,6 +168,16 @@ def fleet_report() -> tuple[list[str], list[str]]:
         drift.append(f"profile configs drifted from base+delta ({len(lines)} lines; first: {lines[0] if lines else '?'}): python3 {SCRIPTS}/hermes-profile-config.py render --all (then check)")
     else:
         info.append("profile configs: every config.yaml == base+delta")
+    # First-turn memory: every non-specialist desk (repo PM, director, tutor, gateway desk) must have
+    # recall_sync + its project banks in hindsight/config.json, or turn 1 of a new session recalls nothing.
+    r = sh([sys.executable, "-B", str(SCRIPTS / "hermes-profile-config.py"), "memory-recall", "--check"], timeout=300)
+    behind = [l.split()[1] for l in r.stdout.splitlines() if l.startswith("set ")]
+    if behind:
+        drift.append(f"{len(behind)} desk(s) lack first-turn memory ({', '.join(behind[:4])}{', ...' if len(behind) > 4 else ''}): python3 {SCRIPTS}/hermes-profile-config.py memory-recall")
+    elif r.returncode != 0:
+        drift.append(f"memory-recall --check could not run: {(r.stderr.strip().splitlines() or ['?'])[-1]}")
+    else:
+        info.append("first-turn memory: every non-specialist desk has recall_sync and its project banks")
     r = sh([sys.executable, "-B", str(SCRIPTS / "hermes-single-install-check.py")], timeout=600)
     out = r.stdout + r.stderr
     warns = [l for l in out.splitlines() if l.startswith("WARN")]

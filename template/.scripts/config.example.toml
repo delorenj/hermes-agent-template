@@ -97,3 +97,11 @@ api_url = "https://api.hs.delo.sh"
 # never over one that does. Empty = new identity banks start unsteered.
 # ~ and $VARS are expanded.
 agent_bank_template = ""
+# First-turn memory budget. `hermes-profile-config.py memory-recall` (hire step 10 and fleet-sync)
+# writes recall_sync=true, the desk's project banks and recall_max_tokens into every non-specialist
+# desk's hindsight/config.json. The plugin spends recall_max_tokens PER BANK on every recall, so the
+# desk's whole injection is held near recall_total_tokens: each bank gets
+# max(recall_floor_tokens, recall_total_tokens // (1 + number of recall-only banks)).
+# The Flume specialist projection uses the same numbers. Omit both to keep 4096 / 512.
+# recall_total_tokens = 4096
+# recall_floor_tokens = 512
