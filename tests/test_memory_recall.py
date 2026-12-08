@@ -135,3 +135,14 @@ def test_an_unreachable_bank_list_changes_nothing(tmp_path: Path) -> None:
     result = _run(env)
     assert result.returncode == 0 and pin.read_bytes() == before
     assert _run(env, "--check").returncode == 1
+
+
+def test_semantic_relevance_floor_replaces_retired_reranker_floor_and_owner_floor_survives(tmp_path: Path) -> None:
+    fleet, env = _fleet(tmp_path, ["agent-a-pm", "agent-b-pm", "agent-c-pm"])
+    fresh = _desk(fleet, "a-pm")
+    retired = _desk(fleet, "b-pm", recall_min_scores={"reranker": 0.1})
+    owned = _desk(fleet, "c-pm", recall_min_scores={"semantic": 0.7})
+    assert _run(env).returncode == 0
+    assert json.loads(fresh.read_text())["recall_min_scores"] == {"semantic": 0.55}
+    assert json.loads(retired.read_text())["recall_min_scores"] == {"semantic": 0.55}
+    assert json.loads(owned.read_text())["recall_min_scores"] == {"semantic": 0.7}

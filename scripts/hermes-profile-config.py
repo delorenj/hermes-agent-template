@@ -1227,6 +1227,12 @@ RECALL_FLOOR_TOKENS = 512   # never starve a bank below a useful handful of memo
 PLATFORM_BANK = "33GOD"     # exact case; every component repo under ~/code/33GOD recalls it too
 SPECIALIST_MARKER = "specialist-projection.json"
 GENERATED_MISSION_PREFIX = "Long-term memory of "
+# The token cap is a ceiling, not a target: without a relevance floor the plugin pads every bank up to
+# it even when nothing matches. The floor is SEMANTIC: the reranker scores on-topic conversational turns
+# near 0 (2026-12-08, Penny: jobhunting facts at reranker 0.003), so a reranker floor starves project
+# banks. semantic >= 0.55 kept 10-18k chars on on-topic questions and <1k on off-topic ones.
+RECALL_MIN_SCORES = {"semantic": 0.55}
+RETIRED_RECALL_MIN_SCORES = ({"reranker": 0.1},)
 
 
 def _configured_recall_budget() -> tuple[int, int]:
@@ -1338,7 +1344,7 @@ def _desk_bank_mission(pdir: Path, project_bank: str) -> str:
 def cmd_memory_recall(args) -> int:
     """Give every non-specialist desk first-turn memory: recall_sync plus its project banks.
 
-    Writes ``recall_sync``, ``recall_additional_banks``, ``recall_max_tokens`` and ``bank_mission``
+    Writes ``recall_sync``, ``recall_additional_banks``, ``recall_max_tokens``, ``recall_min_scores`` and ``bank_mission``
     into ``<profile>/hindsight/config.json`` and touches nothing else there. Portable specialists
     (those carrying ``specialist-projection.json``) are skipped: the Flume projection owns them.
     Banks are validated against the live Hindsight list, case-preservingly, so a repo whose bank
@@ -1379,6 +1385,9 @@ def cmd_memory_recall(args) -> int:
         banks = [bank for bank in dict.fromkeys(banks) if bank != payload.get("bank_id")]
         desired = {"recall_sync": True, "recall_additional_banks": banks,
                    "recall_max_tokens": recall_max_tokens_for(len(banks))}
+        floor = payload.get("recall_min_scores")
+        if not floor or floor in RETIRED_RECALL_MIN_SCORES:  # an owner's own floor survives
+            desired["recall_min_scores"] = dict(RECALL_MIN_SCORES)
         current_mission = str(payload.get("bank_mission") or "")
         if not current_mission or current_mission.startswith(GENERATED_MISSION_PREFIX):
             live_project = _resolve_live_bank(project_bank, live) if project_bank else None

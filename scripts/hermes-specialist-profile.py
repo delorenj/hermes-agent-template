@@ -532,9 +532,9 @@ def project(request, check):
         # recalled 0 facts from every project bank). Measured on Penny's 6 banks, semantic >= 0.55 keeps 10-18k chars
         # on job questions and <1k on off-topic ones. setdefault: an owner's floor survives, but the retired
         # reranker default is replaced.
-        if memory.get("recall_min_scores") == {"reranker": 0.1}:
+        if memory.get("recall_min_scores") in r.RETIRED_RECALL_MIN_SCORES:
             memory.pop("recall_min_scores")
-        memory.setdefault("recall_min_scores", {"semantic": 0.55})
+        memory.setdefault("recall_min_scores", dict(r.RECALL_MIN_SCORES))
         memory["bank_mission"] = bank_mission_for(request)
         # Plugin/voice parity with the PM path (20-runtime-repo.sh): the same
         # fleet.vox_* defaults, the same delta transform (voice-config.py), the
