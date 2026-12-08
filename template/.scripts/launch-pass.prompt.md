@@ -23,7 +23,30 @@ prompt, the `## Launch mode` section) outranks this file. This file only says wh
 - Never edit code. Never edit `.launch.yaml`; it is the owner's declaration. To change the mode, file
   one ticket proposing it (the charter's exit rule).
 
-## The pass, in 3 to 5 tool calls
+## Publication-prohibited turns
+
+Normal `--apply` below renders and publishes; do not use it when publication is prohibited.
+The explicit isolation grammar is `[--repo REPO] --apply PLAN --board-only` (PLAN required).
+Omit dashboard and roadmap requests. Board-only never imports the dashboard, calls its renderer
+or publisher, writes the roadmap, or runs the repo monitor, even for empty/refused plans.
+**This source currently refuses every board-only mutation.** It can consume Pilot PX-35's
+real JavaScript capability/proposal/refusal API from an exact verified local source export;
+that API supplies no provider-conditional sends. Ordinary CLI observations alone are
+incomplete native preconditions (`updated_at` is not a guarded revision). A refused
+resume never authorizes final unhold, and generic clear-hold has no Pilot constituent.
+`pilot_guarded_mutation_unavailable` is a dependency, not a suggestion to call `px move`,
+`px release`, labels or a product-local writer instead. Never set up a runtime source
+selector to try recovery. No recovery is supported yet; retain the private refusal receipt.
+
+The reserved recovery schema is `hold`, `clear-hold`, `resume`: each needs reason, evidence,
+expected lane/holds/revision (`updated_at`), and one hold or explicit `remove_holds`. Only
+`lifecycle:needs-input`, `lifecycle:blocked`, `agent:failed` are removable; human/working labels
+are never editable. Future guarded resume must verify Todo with the hold still present and
+clear the exact hold last, preserving triage, unrelated labels and assignments. Remaining
+holds, open blockers, stale evidence, human-held/live-worker/terminal/unreadable/foreign-scope
+targets refuse. See docs/launch-board-only.md for the unresolved Pilot contract and rollout gates.
+
+## The pass, in 3 to 5 tool calls (normal publication-authorized mode only)
 
 1. (Optional) one `px show REF` read for a ticket the brief does not explain enough.
 2. Decide against the charter: the finish line, the cut line, what Todo must hold, which reviewed
@@ -33,13 +56,17 @@ prompt, the `## Launch mode` section) outranks this file. This file only says wh
    evidence) with ops in the plan's `dashboard` list. Check a step only after you read its `done_when`.
    The page and its data are public: never put tester names, emails or other personal data in an item.
 3. One `write_file`: `path` is the plan path the brief gives, `content` is the plan as one JSON string
-   (not an object; both fields are required). The plan never exists when a pass starts; do not read it.
+   (not an object; both fields are required). Overwrite it with this pass's new reviewed decisions;
+   do not replay retained input. The driver keeps the submitted file and a separate digest-verified
+   checkpoint; an identical archived plan refuses replay.
    Dashboard ops ride in the same plan as `"dashboard": [...]`: no extra tool call. Leave the key out when
    nothing changed; every apply re-renders and republishes the page anyway.
 4. One `terminal` call: the `--apply` command the brief gives. The driver takes the board-driver
    lease, tags every comment, enforces the allowed ops, the lanes, the write cap and the create cap,
    skips a comment already posted, releases the lease, writes your roadmap and prints a receipt line
-   per write. Its output is your read-back. Do not check the board afterwards.
+   per write. Legacy `ok` means the subprocess exited zero, not a verified transition or atomic
+   recovery. Its receipt says `legacy-unverified`, `partial` or `uncertain`; do not claim board
+   success from a process exit alone. Never blindly replay an uncertain or partially consumed plan.
 5. If the driver says `LEASE HELD`, nothing was written and the plan is kept: run the same `--apply`
    once more, then stop and say so.
 
