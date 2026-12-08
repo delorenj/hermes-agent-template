@@ -527,10 +527,14 @@ def project(request, check):
         # bank multiply it: a six-bank desk measured 98k chars (339 bullets) on one first message.
         memory["recall_max_tokens"] = r.recall_max_tokens_for(len(recall_extra))
         # The token cap is a CEILING, not a target: without a relevance floor the plugin pads every bank up to it
-        # even when nothing matches (2026-12-08, Penny: 79 of 79 results scored reranker 0.0 on a question her
-        # bank knew nothing about). The floor drops what the cross-encoder scores as unrelated, so an off-topic
-        # turn injects nothing and the cap is spent only on relevant memories. setdefault: an owner's floor survives.
-        memory.setdefault("recall_min_scores", {"reranker": 0.1})
+        # even when nothing matches. The floor is SEMANTIC, not reranker: the cross-encoder is badly calibrated on
+        # conversational turns (2026-12-08, Penny: on-topic jobhunting facts scored reranker 0.003, so a 0.1 floor
+        # recalled 0 facts from every project bank). Measured on Penny's 6 banks, semantic >= 0.55 keeps 10-18k chars
+        # on job questions and <1k on off-topic ones. setdefault: an owner's floor survives, but the retired
+        # reranker default is replaced.
+        if memory.get("recall_min_scores") == {"reranker": 0.1}:
+            memory.pop("recall_min_scores")
+        memory.setdefault("recall_min_scores", {"semantic": 0.55})
         memory["bank_mission"] = bank_mission_for(request)
         # Plugin/voice parity with the PM path (20-runtime-repo.sh): the same
         # fleet.vox_* defaults, the same delta transform (voice-config.py), the

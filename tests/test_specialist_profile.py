@@ -63,7 +63,7 @@ def test_project_refresh_noop_and_preservation(tmp_path):
     assert (fleet / "config.yaml").read_bytes() == base
     assert json.loads((profile / "hindsight/config.json").read_text())["bank_id"] == "agent-specialist"
     assert json.loads((profile / "hindsight/config.json").read_text())["recall_types"] == ["world", "experience", "observation"]
-    assert json.loads((profile / "hindsight/config.json").read_text())["recall_min_scores"] == {"reranker": 0.1}
+    assert json.loads((profile / "hindsight/config.json").read_text())["recall_min_scores"] == {"semantic": 0.55}
     (profile / "handwritten.md").write_text("keep")
     metadata = yaml.safe_load((profile / "profile.yaml").read_text())
     metadata["config"]["operator_note"] = "keep"
