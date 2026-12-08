@@ -402,6 +402,12 @@ def fork_test_files(g: Git, ref: str) -> list[str]:
     return sorted(files)
 
 
+def failed_files(text: str) -> list[str]:
+    """Files the runner marked failed. Its progress prefix is `[ 12.0% | 5/~40 | ✓9 | ✗ 0] ✗ tests/x.py (1e, 3s)`:
+    only the status mark right before the path counts; a bare `✗` in the counters is not a failure."""
+    return sorted(set(re.findall(r"\]\s+✗\s+(tests/\S+?\.py)\b", text)))
+
+
 def run_tests(tree: Path, files: list[str], run: Run, tag: str, timeout: int = 7200) -> dict[str, Any]:
     """scripts/run_tests.sh keeps per-file subprocess isolation. Returns {failed: [files], rc, tail}."""
     if not files:
@@ -409,7 +415,7 @@ def run_tests(tree: Path, files: list[str], run: Run, tag: str, timeout: int = 7
     r = sh(heavy(["scripts/run_tests.sh", "-q", *files]), cwd=tree, timeout=timeout)
     text = r.stdout + r.stderr
     (run.dir / f"tests-{tag}.log").write_text(text)
-    failed = sorted(set(re.findall(r"✗[^\n]*?(tests/[\w./\-\[\]]+\.py)", text)))
+    failed = failed_files(text)
     return {"failed": failed, "rc": r.returncode, "tail": "\n".join(text.strip().splitlines()[-6:])}
 
 
@@ -438,6 +444,8 @@ def gate_g2(ctx: dict) -> tuple[bool, str]:
     base_tree = worktree(g, "base", f"{FORK}/main")
     base = run_tests(base_tree, res["failed"] or files, run, "g2-baseline")
     new = sorted(set(res["failed"]) - set(base["failed"]))
+    if base["rc"] != 0 and not base["failed"]:
+        return False, f"the baseline run on the old fork failed without naming a file (rc={base['rc']}): not a usable baseline\n{base['tail']}"
     if not new and res["failed"]:
         return True, f"{len(res['failed'])} failing file(s), all failing on the old fork too: {res['failed'][:5]}"
     return False, f"new failures vs the old fork: {new or 'runner rc=%s' % res['rc']}\n{res['tail']}"

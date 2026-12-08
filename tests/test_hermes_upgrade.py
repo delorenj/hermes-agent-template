@@ -114,6 +114,16 @@ def test_soak_drift_classifier_splits_deploy_related_from_standing_drift():
     assert len(other) == 2
 
 
+def test_failed_files_ignores_the_progress_counters():
+    text = (
+        "[  0.0% |     0/~3 | ✓0 | ✗0] ✓ tests/conftest.py (19.4s)\n"
+        "[ 18.9% |   191/~1013 | ✓207 | ✗  0] ✗ tests/hermes_cli/test_x.py (1e, 59.5s)\n"
+        "[ 20.0% |   200/~1013 | ✓207 | ✗  1] ✓ tests/agent/test_ok.py (3✓, 4.0s)\n"
+        "[ 22.5% |   228/~1013 | ✓207 | ✗  1] ✗ tests/agent/test_y.py (1✓ 2✗, 61.5s)\n"
+    )
+    assert hu.failed_files(text) == ["tests/agent/test_y.py", "tests/hermes_cli/test_x.py"]
+
+
 def git(path, *args):
     r = subprocess.run(["git", "-C", str(path), *args], text=True, capture_output=True, check=True)
     return r.stdout.strip()
