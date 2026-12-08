@@ -605,14 +605,35 @@ def fleet_hindsight_keys() -> dict[str, set[str]]:
     return keys
 
 
+def resolvable_plugins(g: Git, ref: str) -> set[str]:
+    """Plugin names a tree can load without anything installed: its catalog entries and the `name:` of every
+    bundled plugins/**/plugin.yaml."""
+    names = {Path(p).stem for p in g("ls-tree", "--name-only", ref, "plugin-catalog/", check=False).splitlines() if p.endswith(".yaml")}
+    r = sh(["git", "-C", str(g.path), "grep", "-h", "-E", "^name:", ref, "--", "plugins/*plugin.yaml", "plugins/**/plugin.yaml"], timeout=120)
+    for line in r.stdout.splitlines():
+        names.add(re.sub(r"""^name:\s*|["']""", "", line).strip())
+    return names
+
+
+def standalone_plugins() -> set[str]:
+    """Plugins installed outside the tree on purpose: the fleet home's and every profile's plugins/ dirs."""
+    roots = [HERMES_HOME / "plugins", *(HERMES_HOME / "profiles").glob("*/plugins")]
+    return {d.name for r in roots if r.is_dir() for d in r.iterdir() if (d / "plugin.yaml").exists()}
+
+
 def gate_g6(ctx: dict) -> tuple[bool, str]:
-    """Plugins: every plugin an enabled profile uses still exists in the candidate catalog, and the
-    Hindsight version the candidate pins reads every key the fleet writes into hindsight/config.json."""
+    """Plugins: every plugin an enabled profile uses that the DEPLOYED fork can load is still loadable on the
+    candidate (bundled, catalog, installed standalone, or a move recorded in upgrade/config-policy.yaml with
+    its target present), and the Hindsight version the candidate pins reads every key the fleet writes into
+    hindsight/config.json. An enabled name the old fork could not load either (a stale entry) is not a regression."""
     g, tag = ctx["g"], ctx["tag"]
     policy = load_policy()
     problems: list[str] = []
     cand = ctx["candidate"]
-    catalog = {Path(p).stem for p in g("ls-tree", "--name-only", cand, "plugin-catalog/").splitlines() if p.endswith(".yaml")}
+    new_names = resolvable_plugins(g, cand)
+    old_names = resolvable_plugins(g, f"{FORK}/main")
+    standalone = standalone_plugins()
+    moved = {str(k): str(v) for k, v in ((policy.get("plugins") or {}).get("moved") or {}).items()}
     enabled: dict[str, set[str]] = {}
     for cfg in (HERMES_HOME / "profiles").glob("*/config.yaml"):
         try:
@@ -622,12 +643,19 @@ def gate_g6(ctx: dict) -> tuple[bool, str]:
         for name in (data.get("plugins") or {}).get("enabled") or []:
             enabled.setdefault(str(name).split("/")[-1], set()).add(cfg.parent.name)
     left_core = set((policy.get("plugins") or {}).get("left_core") or [])
+    stale = []
     for name, profs in sorted(enabled.items()):
-        if name in catalog or name in left_core:
+        if name in new_names or name in left_core or name in standalone:
             continue
-        if any((p / "plugin.yaml").exists() for p in [HERMES_HOME / "plugins" / name]):
-            continue  # installed outside the catalog on purpose
-        problems.append(f"plugin {name!r} (enabled by {len(profs)} profile(s)) is not in {tag}'s catalog and not installed standalone")
+        if name in moved:
+            if moved[name] not in new_names:
+                problems.append(f"plugin {name!r} moved to {moved[name]!r} by policy, but {tag} has no {moved[name]!r}")
+            continue
+        if name not in old_names:
+            stale.append(name)  # enabled but not loadable on the deployed fork either: nothing to lose
+            continue
+        problems.append(f"plugin {name!r} (enabled by {len(profs)} profile(s)) loads on the deployed fork but is not in {tag}'s tree or catalog, "
+                        f"not installed standalone and not mapped in upgrade/config-policy.yaml (plugins.moved)")
     pin_text = g("show", f"{cand}:plugin-catalog/hindsight.yaml", check=False)
     pin = yaml.safe_load(pin_text) if pin_text else {}
     pin_ver = str((pin or {}).get("version") or (pin or {}).get("pin") or "")
@@ -638,7 +666,7 @@ def gate_g6(ctx: dict) -> tuple[bool, str]:
             by_ver[str(load_yaml(r / "plugin.yaml").get("version"))] = r
         except Exception:  # noqa: BLE001
             pass
-    note = f"hindsight catalog pin {pin_ver or '?'}; installed versions {sorted(by_ver)}"
+    note = f"hindsight catalog pin {pin_ver or '?'}; installed versions {sorted(by_ver)}; stale enabled entries (not loadable before either): {stale}"
     ref_root = by_ver.get(pin_ver) or (next(iter(by_ver.values())) if by_ver else None)
     if ref_root is None:
         problems.append("no installed Hindsight plugin copy to check the key vocabulary against")

@@ -164,3 +164,14 @@ def test_candidate_is_current_accepts_linear_followups_and_rejects_stale(tmp_pat
 def commit_on(path, branch, name):
     git(path, "checkout", "-q", branch)
     return commit(path, name)
+
+
+def test_resolvable_plugins_reads_catalog_and_bundled_names(tmp_path):
+    subprocess.run(["git", "init", "-q", "-b", "main", str(tmp_path)], check=True)
+    (tmp_path / "plugin-catalog").mkdir()
+    (tmp_path / "plugin-catalog" / "google.yaml").write_text("name: google\n")
+    (tmp_path / "plugins" / "model-providers" / "fal").mkdir(parents=True)
+    (tmp_path / "plugins" / "model-providers" / "fal" / "plugin.yaml").write_text('name: "fal"\n')
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x")
+    assert hu.resolvable_plugins(hu.Git(tmp_path), "HEAD") == {"google", "fal"}

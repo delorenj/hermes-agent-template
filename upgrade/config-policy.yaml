@@ -24,6 +24,13 @@ extras:
   wecom: null   # WeCom left core for plugin-catalog/wecom.yaml (v0.23.6); no fleet profile enables a wecom platform (checked 2026-12-08)
 
 plugins:
+  # An enabled name upstream renamed or folded into another plugin. G6 requires the target in the candidate;
+  # upstream's left_core_migration installs catalog targets at first start (security.allow_lazy_installs: true).
+  moved:
+    gemini-provider: google          # bundled gemini/solstice providers became the google plugin (LEFT_CORE row 'google')
+    copilot-provider: github-copilot # LEFT_CORE row 'github-copilot'
+    google_meet: google-meet         # LEFT_CORE row 'google-meet'
+    teams_pipeline: teams-pipeline   # LEFT_CORE row 'teams-pipeline'
   # plugins that left core and are installed standalone (not required in the candidate catalog)
   left_core: []
   # Hindsight keys the fleet writes that the pinned plugin version does not read. Empty on purpose: an
