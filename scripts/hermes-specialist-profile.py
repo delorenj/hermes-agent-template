@@ -282,6 +282,48 @@ def member_consumer(profile: str) -> str:
     return f"hermes-{profile[:keep].rstrip('-_')}-{suffix}"
 
 
+def workspaces_of(request, desk: Path):
+    """Declared working roots as ABSOLUTE paths (a leading ~/ expands on this host), desk first.
+
+    A session starts wherever the caller launched it (Telegram: the home directory), so every
+    path the charter names relative to the desk, and every project root the agent works in,
+    has to be spelled absolutely in the SOUL.
+    """
+    home = Path(os.environ.get("HOME") or Path.home())
+    roots = [{"path": str(desk), "bank": None, "note": "your desk: charter, agent.yaml and your own files; charter paths are relative to here", "desk": True}]
+    for item in request.get("workspaces") or []:
+        raw = item["path"]
+        path = os.path.normpath(str(home / raw[2:]) if raw.startswith("~/") else raw)
+        if not os.path.isabs(path):
+            raise ValueError(f"workspace path must be absolute or ~/-relative: {raw}")
+        if any(root["path"] == path for root in roots):
+            continue
+        roots.append({"path": path, "bank": item.get("bank"), "note": item.get("note"), "desk": False})
+    return roots
+
+
+def recall_additional(personal: str, declared, roots):
+    """Recall-only banks for hindsight/config.json: the declared recall banks, then each workspace's
+    project bank, exact case, deduplicated, never the personal bank (it is the write bank)."""
+    banks = [*declared, *[root["bank"] for root in roots if root["bank"]]]
+    return [bank for bank in dict.fromkeys(banks) if bank != personal]
+
+
+def bank_mission_for(request) -> str:
+    """The declared memory.bank_mission, else one derived from the charter, so the mission is never empty."""
+    declared = (request["memory"].get("bank_mission") or "").strip()
+    if declared:
+        return declared
+    # The request's purpose carries generated policy sections after the authored paragraph; use only the latter.
+    purpose = " ".join(request["charter"]["purpose"].split("\n\n")[0].split())
+    if len(purpose) > 300:
+        purpose = purpose[:297].rstrip() + "..."
+    role = f" ({request['role']})" if request.get("role") else ""
+    return (f"Long-term memory of {request['display_name']}{role}. Purpose: {purpose} "
+            "Keep durable facts, decisions, where the work lives and the state of ongoing work; "
+            "leave out routine run receipts and status noise.")
+
+
 def project(request, check):
     employee = request["id"]
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,57}", employee):
@@ -361,12 +403,22 @@ def project(request, check):
         if not isinstance(memory, dict):
             raise ValueError("hindsight config must be a mapping")
         r.PROFILE_LOCK.test_snapshot_barrier("specialist")
-        recall = list(dict.fromkeys([f"agent-{employee}", *request["memory"].get("recall_banks", [])]))
+        personal = f"agent-{employee}"
+        declared_recall = list(request["memory"].get("recall_banks", []))
+        recall = list(dict.fromkeys([personal, *declared_recall]))
+        desk = Path(request["definition"]).parent
+        roots = workspaces_of(request, desk)
+        recall_extra = recall_additional(personal, declared_recall, roots)
+        where = "".join(
+            f"- {root['path']}" + (f" (project bank: {root['bank']})" if root["bank"] else "")
+            + (f": {root['note']}" if root["note"] else "") + "\n" for root in roots)
         soul = (f"# {request['display_name']}\n\n{request['charter']['purpose']}\n\n"
                 + "\n".join(f"- {line}" for line in request["charter"].get("directives", []))
                 + f"\n\nTone: {request['charter'].get('tone', 'direct')}\n\n"
-                + f"Personal memory: write only to agent-{employee}.\n"
-                + "Recall scope (only these banks): " + ", ".join(recall) + ".\n"
+                + f"Personal memory: write only to {personal}.\n"
+                + "Recall scope (only these banks): " + ", ".join(dict.fromkeys([*recall, *recall_extra])) + ".\n"
+                + "Where your work lives (absolute paths; a session can start in any directory, usually your home, "
+                + "so resolve every relative path in this charter from your desk):\n" + where
                 + "Your working directory is supplied by the caller; it does not change your identity or bank.\n")
         # Inference is pinned independently of the fleet's credentials and channels.
         desired = {
@@ -459,6 +511,14 @@ def project(request, check):
             raise ValueError("ownership conflict: memory bank")
         memory.update({"bank_id": f"agent-{employee}", "api_url": "https://api.hs.delo.sh", "bank_id_template": ""})
         memory.setdefault("recall_types", ["world", "experience", "observation"])
+        # Session continuity, projected for every named agent (the plugin reads ONLY this file):
+        # recall_sync makes the first turn of a new session, and every oneshot, recall against
+        # its own message instead of the previous turn's (which does not exist); the recall-only
+        # banks are the declared recall scope plus each workspace's project bank, so the
+        # SOUL's "recall scope" is the runtime's; the mission tells Hindsight what this bank is for.
+        memory["recall_sync"] = True
+        memory["recall_additional_banks"] = recall_extra
+        memory["bank_mission"] = bank_mission_for(request)
         # Plugin/voice parity with the PM path (20-runtime-repo.sh): the same
         # fleet.vox_* defaults, the same delta transform (voice-config.py), the
         # same plugins/tts/<plugin> symlink. Definition `voice:` wins over the
@@ -595,7 +655,12 @@ def project(request, check):
                     os._exit(91)
             pending_path.unlink()
             sync_directory(profile)
-        result = {"profile": str(profile), "changed": changes, "write_bank": f"agent-{employee}", "recall_banks": recall}
+        result = {"profile": str(profile), "changed": changes, "write_bank": f"agent-{employee}", "recall_banks": recall,
+                  "recall_additional_banks": recall_extra,
+                  "workspaces": [{"path": root["path"], "bank": root["bank"]} for root in roots if not root["desk"]]}
+        missing_roots = [root["path"] for root in roots if not root["desk"] and not Path(root["path"]).exists()]
+        if missing_roots:
+            result["workspace_warnings"] = [f"workspace path does not exist on this host: {path}" for path in missing_roots]
         if voice_note:
             result["voice_deferred"] = voice_note
         if replaced_drift:
