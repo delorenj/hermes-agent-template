@@ -672,6 +672,8 @@ def project(request, check):
                     os._exit(91)
             pending_path.unlink()
             sync_directory(profile)
+        if not check:
+            r._steer_profile(profile)
         result = {"profile": str(profile), "changed": changes, "write_bank": f"agent-{employee}", "recall_banks": recall,
                   "recall_additional_banks": recall_extra,
                   "workspaces": [{"path": root["path"], "bank": root["bank"]} for root in roots if not root["desk"]]}

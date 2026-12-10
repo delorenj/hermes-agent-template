@@ -19,7 +19,10 @@ def fixture(tmp_path):
     (fleet / "profiles").mkdir(parents=True)
     (fleet / "config.yaml").write_text(yaml.safe_dump({"model": {"default": "automaticai/personal/sol"}, "operator": {"base": "keep"}, "skills": {"external_dirs": ["/foreign"], "inherit_global": True}, "providers": {"automaticai": {"enabled": False}}}))
     request = {"id": "specialist", "display_name": "Specialist", "definition": str(tmp_path / "desk/agent.yaml"), "charter": {"purpose": "Portable charter"}, "memory": {"write_bank": "agent-specialist", "recall_banks": ["infra"]}}
+    fake_steer = tmp_path / "fake-steer.py"
+    fake_steer.write_text("pass\n")
     env = {**os.environ, "HERMES_FLEET_HOME": str(fleet), "PYTHONDONTWRITEBYTECODE": "1",
+           "HINDSIGHT_STEER_SCRIPT": str(fake_steer),
            "HERMES_TEMPLATE_CONFIG": str(tmp_path / "no-config"),
            "VOX_PLUGIN_DIR": str(tmp_path / "no-plugin"), "VOX_PLUGIN_NAME": "", "VOX_VOICE": "", "VOX_URL": ""}
     profile = fleet / "profiles/specialist"

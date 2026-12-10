@@ -1341,6 +1341,22 @@ def _desk_bank_mission(pdir: Path, project_bank: str) -> str:
             "leave out routine run receipts and status noise.")
 
 
+def _steer_profile(pdir: Path) -> None:
+    """Best-effort server steering after publishing a profile's desired state."""
+    import subprocess
+
+    try:
+        result = subprocess.run(
+            [sys.executable, os.environ.get("HINDSIGHT_STEER_SCRIPT", str(Path(__file__).with_name("hindsight-bank-steer.py"))),
+             "--home", str(pdir.parent.parent), "--profile", pdir.name, "--apply"],
+            capture_output=True, text=True, timeout=35,
+        )
+        if result.returncode:
+            print(f"WARN: Hindsight steering failed for {pdir.name}: {result.stdout.strip()} {result.stderr.strip()}", file=sys.stderr)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"WARN: Hindsight steering failed for {pdir.name}: {exc}", file=sys.stderr)
+
+
 def cmd_memory_recall(args) -> int:
     """Give every non-specialist desk first-turn memory: recall_sync plus its project banks.
 
@@ -1396,6 +1412,8 @@ def cmd_memory_recall(args) -> int:
         note = f" (no bank yet, left out: {', '.join(missing)})" if missing else ""
         if not diff:
             print(f"ok   {pdir.name:34s} recall_sync=true banks={banks} max_tokens={desired['recall_max_tokens']}{note}")
+            if not args.dry_run and not args.check:
+                _steer_profile(pdir)
             continue
         print(f"set  {pdir.name:34s} {sorted(diff)} banks={banks} max_tokens={desired['recall_max_tokens']}{note}")
         changed += 1
@@ -1411,6 +1429,7 @@ def cmd_memory_recall(args) -> int:
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise
+        _steer_profile(pdir)
     print(f"\nchanged {changed}, skipped {skipped}" + (" (check: drift)" if args.check and changed else ""))
     return 1 if args.check and changed else 0
 
