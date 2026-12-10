@@ -40,3 +40,7 @@ plugins:
       reason: Fleet-owned desired state applied server-side by scripts/hindsight-bank-steer.py (HERMES-11).
     - key: bank_retain_mission
       reason: Fleet-owned desired state applied server-side by scripts/hindsight-bank-steer.py (HERMES-11).
+    - key: bank_template
+      reason: >-
+        Written by hermes-profile-config.py (agent_bank_template); imported server-side into a bank with no
+        mission by scripts/hindsight-bank-steer.py (HERMES-11). No catalog plugin version (1.2.4, 2.0.0) reads it.
