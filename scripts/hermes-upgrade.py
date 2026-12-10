@@ -591,7 +591,7 @@ def gate_g5(ctx: dict) -> tuple[bool, str]:
 
 
 def installed_plugin_roots(name: str) -> list[Path]:
-    return [p for p in (HERMES_HOME / "profiles").glob(f"*/plugins/{name}") if (p / "plugin.yaml").exists()]
+    return [p for p in [HERMES_HOME / "plugins" / name, *(HERMES_HOME / "profiles").glob(f"*/plugins/{name}")] if (p / "plugin.yaml").exists()]
 
 
 def fleet_hindsight_keys() -> dict[str, set[str]]:
@@ -667,13 +667,22 @@ def gate_g6(ctx: dict) -> tuple[bool, str]:
         except Exception:  # noqa: BLE001
             pass
     note = f"hindsight catalog pin {pin_ver or '?'}; installed versions {sorted(by_ver)}; stale enabled entries (not loadable before either): {stale}"
-    ref_root = by_ver.get(pin_ver) or (next(iter(by_ver.values())) if by_ver else None)
+    pin_sha = str((pin or {}).get("sha") or "")
+    ref_root = None
+    for root in roots:
+        try:
+            sidecar = json.loads((root / ".hermes-catalog.json").read_text())
+            if pin_sha and sidecar.get("sha") == pin_sha:
+                ref_root = root
+                break
+        except (OSError, ValueError):
+            continue
     if ref_root is None:
-        problems.append("no installed Hindsight plugin copy to check the key vocabulary against")
+        problems.append(f"Hindsight candidate pin {pin_sha or '?'} is not installed; cannot verify its vocabulary offline")
     else:
-        if pin_ver and pin_ver not in by_ver:
-            note += f" (pinned {pin_ver} not installed anywhere: vocabulary checked against {ref_root.parent.parent.name}'s copy)"
-        src = "\n".join(p.read_text(errors="ignore") for p in ref_root.rglob("*.py"))
+        src = "\n".join(p.read_text(errors="ignore") for p in ref_root.rglob("*.py")
+                        if not any(part in ("test", "tests") for part in p.relative_to(ref_root).parts)
+                        and not p.name.startswith("test_") and not p.name.endswith("_test.py"))
         accepted = {a["key"] for a in (policy.get("plugins") or {}).get("hindsight_unread_ok", [])}
         for k, profs in sorted(fleet_hindsight_keys().items()):
             if k not in src and k not in accepted:
@@ -738,6 +747,141 @@ def run_gates(ctx: dict, names: list[str], keep_going: bool) -> bool:
 
 
 # ----------------------------------------------------------------------------- deploy
+def catalog_skew(g: Git, ref: str) -> list[dict]:
+    rows = []
+    roots = [HERMES_HOME / "plugins", *(HERMES_HOME / "profiles").glob("*/plugins")]
+    for root in roots:
+        if root.is_symlink() or not root.is_dir():
+            continue
+        metadata = root / ".install-metadata.json"
+        if not metadata.exists():
+            continue
+        records = json.loads(metadata.read_text())
+        for name, rec in sorted(records.items()):
+            if not isinstance(rec, dict) or rec.get("pinned") is not True or not isinstance(rec.get("catalog"), dict):
+                continue
+            path = root / name
+            if path.is_symlink() or not path.is_dir() or Path(name).name != name:
+                continue
+            catalog_name = rec["catalog"].get("name") or name
+            if Path(catalog_name).name != catalog_name:
+                raise RuntimeError(f"invalid catalog name {catalog_name!r}")
+            text = g("show", f"{ref}:plugin-catalog/{catalog_name}.yaml", check=False)
+            entry = yaml.safe_load(text) if text else None
+            if not isinstance(entry, dict) or not entry.get("sha"):
+                raise RuntimeError(f"catalog entry missing or unpinned: {catalog_name} at {ref}")
+            if not isinstance(entry.get("repo"), str) or not entry["repo"]:
+                raise RuntimeError(f"catalog entry missing repo: {catalog_name} at {ref}")
+            rows.append({"home": root.parent, "path": path, "name": catalog_name,
+                         "repo": entry["repo"], "subdir": entry.get("subdir") or "",
+                         "tier": entry.get("tier") or "", "installed": rec.get("revision") or "",
+                         "wanted": str(entry["sha"])})
+    return rows
+
+
+def snapshot_plugins(snap: Path, rows: list[dict]) -> None:
+    dest = snap / "plugins"
+    dest.mkdir(parents=True, exist_ok=True)
+    homes = set()
+    for row in rows:
+        rel = row["path"].relative_to(HERMES_HOME)
+        target = dest / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists():
+            continue
+        with tempfile.TemporaryDirectory(prefix="plugin-snapshot-", dir=snap) as tmp:
+            staged = Path(tmp) / "tree"
+            shutil.copytree(row["path"], staged, symlinks=True)
+            os.replace(staged, target)
+        homes.add(row["home"])
+    for home in homes:
+        metadata = home / "plugins/.install-metadata.json"
+        target = dest / metadata.relative_to(HERMES_HOME)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="metadata-snapshot-", dir=snap) as tmp:
+            staged = Path(tmp) / "metadata"
+            shutil.copy2(metadata, staged)
+            os.replace(staged, target)
+
+
+def restore_plugins(snap: Path) -> None:
+    dest = snap / "plugins"
+    if not dest.exists():
+        return
+    roots = [dest / "plugins", *(dest / "profiles").glob("*/plugins")]
+    for root in roots:
+        if not root.is_dir():
+            continue
+        live = HERMES_HOME / root.relative_to(dest)
+        for item in root.iterdir():
+            target = live / item.name
+            if item.is_dir() and not item.is_symlink():
+                if target.is_symlink() or target.is_file():
+                    target.unlink()
+                elif target.exists():
+                    shutil.rmtree(target)
+                shutil.copytree(item, target, symlinks=True)
+            elif item.name == ".install-metadata.json":
+                shutil.copy2(item, target)
+
+
+def preflight_plugin(row: dict) -> None:
+    """Refuse renamed destinations before an installer can replace an unsnapshotted tree."""
+    subdir = row["subdir"]
+    if subdir and (Path(subdir).is_absolute() or ".." in Path(subdir).parts or "#" in subdir):
+        raise RuntimeError(f"invalid plugin subdir: {subdir!r}")
+    if "#" in row["repo"] or not row["repo"].startswith(("https://", "http://", "file://", "ssh://", "git@")):
+        raise RuntimeError("catalog repo must be an explicit Git URL without a fragment")
+    with tempfile.TemporaryDirectory(prefix="hermes-plugin-preflight-") as tmp:
+        for args in (["git", "init", "-q", tmp],
+                     ["git", "-C", tmp, "fetch", "-q", "--depth=1", row["repo"], row["wanted"]]):
+            result = sh(args, timeout=600)
+            if result.returncode:
+                raise RuntimeError(f"plugin preflight failed: {(result.stderr or result.stdout)[-400:]}")
+        manifest = None
+        for filename in ("plugin.yaml", "plugin.yml"):
+            path = f"{subdir}/{filename}" if subdir else filename
+            result = sh(["git", "-C", tmp, "show", f"FETCH_HEAD:{path}"], timeout=60)
+            if result.returncode == 0:
+                manifest = yaml.safe_load(result.stdout)
+                break
+        if not isinstance(manifest, dict) or manifest.get("name") != row["path"].name:
+            raise RuntimeError(f"plugin {row['name']} destination differs from installed {row['path'].name}; refusing rename")
+
+
+def converge_plugins(rows: list[dict], snap: Path) -> None:
+    changed = [row for row in rows if row["installed"] != row["wanted"]]
+    if not changed:
+        return
+    py = live_python()
+    if py is None:
+        raise RuntimeError("no live venv python")
+    for row in changed:
+        preflight_plugin(row)
+    snapshot_plugins(snap, changed)
+    for row in changed:
+        identifier = row["repo"] + (f"#{row['subdir']}" if row["subdir"] else "")
+        catalog = {"name": row["name"], "repo": row["repo"], "tier": row["tier"], "pin": row["wanted"]}
+        code = (f"import sys; sys.path.insert(0, {str(INSTALL)!r}); "
+                "from hermes_cli.plugins_cmd import _install_plugin_core; "
+                f"_install_plugin_core({identifier!r}, force=True, ref={row['wanted']!r}, "
+                f"reviewed_pin={row['wanted']!r}, catalog={catalog!r}, assume_deps_consent=True)")
+        args = [str(py), "-I", "-c", code]
+        r = sh(args, env={"HERMES_HOME": str(row["home"])}, timeout=1800)
+        if r.returncode:
+            raise RuntimeError(f"plugin {row['name']} at {row['home']} failed: {(r.stderr or r.stdout)[-400:]}")
+        metadata = json.loads((row["path"].parent / ".install-metadata.json").read_text())
+        record = metadata.get(row["path"].name, {})
+        provenance = record.get("catalog") or {}
+        if (record.get("pinned") is not True or record.get("revision") != row["wanted"]
+                or provenance.get("repo") != row["repo"] or provenance.get("sha") != row["wanted"]
+                or record.get("source") != identifier):
+            raise RuntimeError(f"plugin {row['name']} install provenance mismatch")
+    remaining = [r for r in catalog_skew(Git(INSTALL), "HEAD") if r["installed"] != r["wanted"]]
+    if remaining:
+        raise RuntimeError(f"plugins remain skewed after install: {remaining}")
+
+
 def venv_sync_cmd(root: Path, py: Path, extra: list[str] | None = None) -> list[str]:
     vs = (f"import sys; sys.path.insert(0, {str(root)!r}); from hermes_cli.venv_sync import main; "
           "raise SystemExit(main(sys.argv[1:]))")
@@ -783,6 +927,11 @@ def swap(run: Run, to_sha: str, config_from: Path | None, *, allow_reset: bool =
         r = sh([sys.executable, str(HERE / "hermes-profile-config.py"), "render", "--all"], timeout=900)
         if r.returncode != 0:
             return False, "render --all failed: " + (r.stderr or r.stdout).strip()[-300:]
+    if not allow_reset:
+        try:
+            converge_plugins(catalog_skew(g, "HEAD"), run.dir / "snapshot")
+        except Exception as exc:  # deploy must use its rollback path even when a plugin operation raises
+            return False, f"plugin convergence failed: {exc}"
     return True, f"install at {to_sha[:10]}"
 
 
@@ -801,6 +950,7 @@ def snapshot(run: Run) -> Path:
 
 
 def restore_snapshot(snap: Path) -> None:
+    restore_plugins(snap)
     if (snap / "config.yaml").exists():
         shutil.copy2(snap / "config.yaml", HERMES_HOME / "config.yaml")
     for d in (snap / "deltas").glob("*.yaml") if (snap / "deltas").exists() else []:
@@ -858,6 +1008,12 @@ def verify(run: Run, expect_sha: str, before: dict[str, Any]) -> tuple[bool, lis
             fails.append(f"H4 A2A root answered {exc.code}")
     except Exception as exc:  # noqa: BLE001
         fails.append(f"H4 A2A listener unreachable: {exc!r}")
+    try:
+        skew = [r for r in catalog_skew(Git(INSTALL), "HEAD") if r["installed"] != r["wanted"]]
+        if skew:
+            run.log(f"H7 WARNING catalog plugin skew: {len(skew)} install(s)")
+    except Exception as exc:  # reporting is non-fatal for existing fleet drift
+        run.log(f"H7 WARNING cannot inspect catalog plugins: {exc}")
     return (not fails), fails
 
 
@@ -1057,6 +1213,31 @@ def do_rollback(run: Run, to_sha: str, snap: Path | None) -> str:
 
 
 # ----------------------------------------------------------------------------- other commands
+def cmd_plugins(a: argparse.Namespace) -> int:
+    lock = lock_or_exit() if a.apply else None
+    try:
+        ref = a.ref or "HEAD"
+        rows = catalog_skew(Git(INSTALL), ref)
+        print("HOME\tPLUGIN\tINSTALLED\tCATALOG\tSTATUS")
+        for row in rows:
+            print(f"{row['home']}\t{row['name']}\t{row['installed']}\t{row['wanted']}\t"
+                  f"{'ok' if row['installed'] == row['wanted'] else 'skew'}")
+        if a.apply:
+            if Git(INSTALL)("rev-parse", f"{ref}^{{commit}}") != Git(INSTALL)("rev-parse", "HEAD"):
+                raise RuntimeError("--apply requires the deployed catalog HEAD")
+            run = Run("plugins")
+            try:
+                converge_plugins(rows, run.dir / "snapshot")
+            except Exception:
+                restore_plugins(run.dir / "snapshot")
+                raise
+            return run.finish("plugins-converged", 0)
+        return 0
+    finally:
+        if lock is not None:
+            lock.close()
+
+
 def cmd_select(a: argparse.Namespace) -> int:
     run = Run("select")
     g = ensure_clone(run, fetch=not a.no_fetch)
@@ -1161,6 +1342,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--target")
     p.add_argument("--no-fetch", action="store_true")
     p.set_defaults(fn=cmd_select)
+    p = sub.add_parser("plugins")
+    p.add_argument("--ref", help="catalog ref (default: deployed HEAD)")
+    p.add_argument("--apply", action="store_true", help="converge against deployed HEAD")
+    p.set_defaults(fn=cmd_plugins)
     sub.add_parser("status").set_defaults(fn=cmd_status)
     p = sub.add_parser("swap")
     p.add_argument("--to", required=True)

@@ -4,6 +4,7 @@ swap are proven by dry runs against a real candidate, not here."""
 from __future__ import annotations
 
 import importlib.util
+import json
 import subprocess
 from pathlib import Path
 
@@ -175,3 +176,100 @@ def test_resolvable_plugins_reads_catalog_and_bundled_names(tmp_path):
     git(tmp_path, "add", "-A")
     git(tmp_path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x")
     assert hu.resolvable_plugins(hu.Git(tmp_path), "HEAD") == {"google", "fal"}
+
+
+def test_catalog_convergence_snapshots_and_restores(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    plugin = home / "profiles/a/plugins/example"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text("version: old\n")
+    metadata = plugin.parent / ".install-metadata.json"
+    records = {"example": {"pinned": True, "revision": "old", "catalog": {"name": "example"}},
+               "custom": {"pinned": False, "revision": "old", "catalog": {"name": "custom"}}}
+    metadata.write_text(json.dumps(records))
+    (plugin.parent / "custom").mkdir()
+    monkeypatch.setattr(hu, "HERMES_HOME", home)
+    monkeypatch.setattr(hu, "INSTALL", tmp_path / "install")
+    monkeypatch.setattr(hu, "live_python", lambda: Path("/fake/python"))
+    class FakeGit:
+        def __call__(self, *args, **kwargs):
+            return "sha: new\nrepo: https://example.com/repo.git\nsubdir: example\n"
+    monkeypatch.setattr(hu, "Git", lambda path: FakeGit())
+    monkeypatch.setattr(hu, "preflight_plugin", lambda row: None)
+    rows = hu.catalog_skew(FakeGit(), "HEAD")
+    assert len(rows) == 1 and rows[0]["installed"] == "old"
+    calls = []
+    def fake_sh(args, **kw):
+        calls.append((args, kw))
+        (plugin / "plugin.yaml").write_text("version: new\n")
+        records["example"].update(revision="new", source="https://example.com/repo.git#example",
+                                  catalog={"name": "example", "repo": "https://example.com/repo.git", "sha": "new"})
+        metadata.write_text(json.dumps(records))
+        return subprocess.CompletedProcess(args, 0, "", "")
+    monkeypatch.setattr(hu, "sh", fake_sh)
+    snap = tmp_path / "snap"
+    hu.converge_plugins(rows, snap)
+    assert "https://example.com/repo.git#example" in calls[0][0][-1]
+    assert calls[0][1]["env"]["HERMES_HOME"] == str(home / "profiles/a")
+    hu.restore_plugins(snap)
+    assert (plugin / "plugin.yaml").read_text() == "version: old\n"
+    assert json.loads(metadata.read_text())["example"]["revision"] == "old"
+
+
+def test_partial_plugin_snapshot_is_never_restored(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    plugin = home / "plugins/example"
+    plugin.mkdir(parents=True)
+    (plugin / "original").write_text("safe")
+    monkeypatch.setattr(hu, "HERMES_HOME", home)
+    def broken_copy(source, target, **kwargs):
+        target.mkdir()
+        (target / "partial").write_text("incomplete")
+        raise OSError("copy failed")
+    monkeypatch.setattr(hu.shutil, "copytree", broken_copy)
+    snap = tmp_path / "snap"
+    with pytest.raises(OSError):
+        hu.snapshot_plugins(snap, [{"path": plugin, "home": home}])
+    hu.restore_plugins(snap)
+    assert (plugin / "original").read_text() == "safe"
+    assert not (plugin / "partial").exists()
+
+
+def test_preflight_rejects_rename_without_install(tmp_path, monkeypatch):
+    row = {"name": "example", "path": tmp_path / "old", "repo": "https://example.com/repo.git",
+           "subdir": "plugin", "wanted": "a" * 40}
+    def fake_sh(args, **kwargs):
+        return subprocess.CompletedProcess(args, 0, "name: new\n" if "show" in args else "", "")
+    monkeypatch.setattr(hu, "sh", fake_sh)
+    with pytest.raises(RuntimeError, match="refusing rename"):
+        hu.preflight_plugin(row)
+
+
+def test_plugins_dry_run_never_locks(monkeypatch):
+    from argparse import Namespace
+    monkeypatch.setattr(hu, "lock_or_exit", lambda: pytest.fail("dry run took lock"))
+    monkeypatch.setattr(hu, "catalog_skew", lambda *args: [])
+    assert hu.cmd_plugins(Namespace(ref=None, apply=False)) == 0
+
+
+def test_g6_rejects_uninstalled_pin_and_excludes_tests(tmp_path, monkeypatch):
+    monkeypatch.setattr(hu, "HERMES_HOME", tmp_path)
+    monkeypatch.setattr(hu, "load_policy", lambda: {})
+    monkeypatch.setattr(hu, "resolvable_plugins", lambda *a: set())
+    root = tmp_path / "profiles/a/plugins/hindsight"
+    root.mkdir(parents=True)
+    (root / "plugin.yaml").write_text("version: 2\n")
+    (root / ".hermes-catalog.json").write_text(json.dumps({"sha": "old"}))
+    (root / "test_vocab.py").write_text("desired_key = 1\n")
+    config = tmp_path / "profiles/a/hindsight/config.json"
+    config.parent.mkdir()
+    config.write_text(json.dumps({"desired_key": True}))
+    class FakeGit:
+        def __call__(self, *args, **kwargs):
+            return "version: 2\nsha: new\n"
+    ctx = {"g": FakeGit(), "tag": "v1", "candidate": "candidate"}
+    ok, msg = hu.gate_g6(ctx)
+    assert not ok and "not installed" in msg
+    (root / ".hermes-catalog.json").write_text(json.dumps({"sha": "new"}))
+    ok, msg = hu.gate_g6(ctx)
+    assert not ok and "desired_key" in msg
