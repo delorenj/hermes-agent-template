@@ -33,6 +33,10 @@ plugins:
     teams_pipeline: teams-pipeline   # LEFT_CORE row 'teams-pipeline'
   # plugins that left core and are installed standalone (not required in the candidate catalog)
   left_core: []
-  # Hindsight keys the fleet writes that the pinned plugin version does not read. Empty on purpose: an
-  # entry here is a decision to run a dead setting. HERMES-11 owns the real fix.
-  hindsight_unread_ok: []
+  # Fleet-owned desired missions are applied server-side by hindsight-bank-steer.py (HERMES-11),
+  # not by the catalog plugin; all other unread keys remain gated.
+  hindsight_unread_ok:
+    - key: bank_mission
+      reason: Fleet-owned desired state applied server-side by scripts/hindsight-bank-steer.py (HERMES-11).
+    - key: bank_retain_mission
+      reason: Fleet-owned desired state applied server-side by scripts/hindsight-bank-steer.py (HERMES-11).

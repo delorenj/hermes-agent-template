@@ -21,9 +21,11 @@ def _fleet(tmp_path: Path, banks: list[str], toml: str | None = None) -> tuple[P
     banks_file.write_text("\n".join(banks) + "\n", encoding="utf-8")
     config_toml = tmp_path / "template-config.toml"
     config_toml.write_text(toml or "", encoding="utf-8")
+    fake_steer = tmp_path / "fake-steer.py"
+    fake_steer.write_text("pass\n")
     env = os.environ.copy()
     env.update(HOME=str(home), HERMES_FLEET_HOME=str(fleet), HINDSIGHT_BANKS_FILE=str(banks_file),
-               HERMES_TEMPLATE_CONFIG=str(config_toml))
+               HINDSIGHT_STEER_SCRIPT=str(fake_steer), HERMES_TEMPLATE_CONFIG=str(config_toml))
     env.pop("HERMES_AGENTS_REGISTRY", None)
     return fleet, env
 
