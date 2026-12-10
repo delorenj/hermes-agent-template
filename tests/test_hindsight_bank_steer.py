@@ -1,5 +1,9 @@
 import importlib.util
 import json
+import sys
+import types
+
+import pytest
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location("steer", Path(__file__).parents[1] / "scripts/hindsight-bank-steer.py")
@@ -55,3 +59,62 @@ def test_conflict_and_error(tmp_path):
     assert steer.steer(tmp_path, names=["a"], transport=fail)[0]["state"] == "conflict"
     (tmp_path / "profiles/b/hindsight/config.json").unlink()
     assert steer.steer(tmp_path, names=["a"], transport=fail)[0]["state"] == "error"
+
+
+@pytest.fixture(autouse=True)
+def fake_hermes(monkeypatch):
+    # No actual Hermes installation, vault, profile, or network is used.
+    for name in ("agent", "hermes_cli"):
+        module = types.ModuleType(name)
+        module.__path__ = []
+        monkeypatch.setitem(sys.modules, name, module)
+    loader = types.ModuleType("hermes_cli.env_loader")
+    loader.hydrate_profile_secret_sources = lambda home: None
+    scope = types.ModuleType("agent.secret_scope")
+    scope.build_profile_secret_scope = lambda home: {"HINDSIGHT_API_KEY": (home / "secret").read_text()} if (home / "secret").exists() else {}
+    guard = types.ModuleType("agent.op_ref_guard")
+    guard.is_unresolved_op_ref = lambda value: value.startswith("op://")
+    monkeypatch.setitem(sys.modules, loader.__name__, loader)
+    monkeypatch.setitem(sys.modules, scope.__name__, scope)
+    monkeypatch.setitem(sys.modules, guard.__name__, guard)
+
+
+def test_profile_scoped_credentials(tmp_path, monkeypatch):
+    profile(tmp_path, "a", bank_id="one")
+    profile(tmp_path, "b", bank_id="two")
+    (tmp_path / "profiles/a/secret").write_text("fake-a")
+    (tmp_path / "profiles/b/secret").write_text("fake-b")
+    monkeypatch.setenv("HINDSIGHT_API_KEY", "caller")
+    calls = []
+    steer.steer(tmp_path, transport=lambda method, url, key: calls.append((url, key)) or {"overrides": {}})
+    assert [key for _, key in calls] == ["fake-a", "fake-b"]
+    (tmp_path / "profiles/b/secret").unlink()
+    assert steer.profile_key(tmp_path / "profiles/b", {}) == ""
+
+
+def test_bad_template_shared_bank_cannot_write(tmp_path):
+    profile(tmp_path, "a")
+    profile(tmp_path, "b", bank_template="missing.json")
+    calls = []
+    rows = steer.steer(tmp_path, names=["a"], apply=True, transport=lambda *args: calls.append(args) or {"overrides": {}})
+    assert rows[0]["state"] == "conflict"
+    assert "b" in rows[0]["warning"]
+    assert [c[0] for c in calls] == ["GET"]
+
+
+def test_bad_template_keeps_existing_or_falls_back(tmp_path):
+    profile(tmp_path, "a", bank_template="missing.json")
+    calls = []
+    def fake(method, url, key, body=None):
+        calls.append((method, body))
+        return {"overrides": {"reflect_mission": "existing"}} if method == "GET" else {}
+    row = steer.steer(tmp_path, apply=True, transport=fake)[0]
+    assert row["state"] == "kept" and row["warning"]
+    assert [c[0] for c in calls] == ["GET"]
+    calls.clear()
+    def empty(method, url, key, body=None):
+        calls.append((method, body))
+        return {"overrides": {}} if method == "GET" else {}
+    row = steer.steer(tmp_path, apply=True, transport=empty)[0]
+    assert row["state"] == "empty" and row["warning"]
+    assert calls == [("GET", None), ("PATCH", {"updates": {"reflect_mission": "mission"}})]
