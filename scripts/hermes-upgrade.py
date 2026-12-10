@@ -523,8 +523,12 @@ def gate_g4(ctx: dict) -> tuple[bool, str]:
         if shutil.which("uv") and not ctx.get("no_resolve"):
             keep = [e for e in live_extras() if e in cand_extras and e != "all"]
             cand_tree = worktree(g, "cand", ctx["candidate"])
-            spec = f"{cand_tree}[{','.join(keep)}]" if keep else str(cand_tree)
-            r = sh(heavy(["uv", "pip", "install", "--dry-run", "--python", str(py), "-e", spec]), timeout=1800)
+            # Resolve from inside the candidate tree: uv reads [tool.uv] (override-dependencies, e.g. the
+            # pillow 13 override over browser-harness's exact pin) only from the project in the working
+            # directory, so resolving the path from elsewhere reports conflicts the real install never has.
+            spec = f".[{','.join(keep)}]" if keep else "."
+            r = sh(heavy(["uv", "pip", "install", "--dry-run", "--python", str(py), "-e", spec]), cwd=cand_tree,
+                   timeout=1800)
             if r.returncode != 0:
                 problems.append("dependency resolution failed: " + (r.stderr or r.stdout).strip()[-300:])
     return (not problems), ("; ".join(problems) if problems else f"extras {sorted(live_extras())} all covered; live python {have}; resolves")
