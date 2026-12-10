@@ -336,3 +336,19 @@ def test_g6_rejects_uninstalled_pin_and_excludes_tests(tmp_path, monkeypatch):
     (root / ".hermes-catalog.json").write_text(json.dumps({"sha": "new"}))
     ok, msg = hu.gate_g6(ctx)
     assert not ok and "desired_key" in msg
+
+
+def test_file_ticket_comments_when_the_key_was_filed_with_another_payload(monkeypatch):
+    calls = []
+
+    def fake_sh(cmd, **kw):
+        calls.append(cmd)
+        if cmd[1] == "task":
+            return subprocess.CompletedProcess(cmd, 1, "", "pilot: the idempotency key is already used by HERMES-15 "
+                                               "with a different payload (stored a, this request b)")
+        return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+    monkeypatch.setattr(hu, "sh", fake_sh)
+    run = type("R", (), {"log": staticmethod(lambda m: None)})()
+    assert hu.file_ticket(run, "k", "title", "new evidence") == "HERMES-15"
+    assert calls[-1][:3] == ["px", "comment", "HERMES-15"] and "new evidence" in calls[-1][-1]

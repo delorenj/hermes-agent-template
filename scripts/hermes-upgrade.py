@@ -368,6 +368,12 @@ def file_ticket(run: Run, key: str, title: str, body: str, priority: str = "high
     out = (r.stdout + r.stderr).strip()
     run.log(f"ticket {key}: rc={r.returncode} {out[:200]}")
     m = re.search(r"\b([A-Z]{2,8}-\d+)\b", out)
+    if r.returncode and m and "idempotency key is already used" in out:
+        # A later run of the same key carries new evidence (another gate, another candidate): px refuses a
+        # second create with a different payload, so the update goes onto the existing ticket as a comment.
+        c = sh(["px", "comment", m.group(1), "-m", f"{title}\n\n{body}"], cwd=ticket_cwd(), timeout=180)
+        run.log(f"ticket {key}: updated {m.group(1)} by comment rc={c.returncode}")
+        return m.group(1)
     return m.group(1) if m else (out[:60] if r.returncode else "filed")
 
 
