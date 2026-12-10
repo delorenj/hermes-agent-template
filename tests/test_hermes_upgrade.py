@@ -167,6 +167,69 @@ def commit_on(path, branch, name):
     return commit(path, name)
 
 
+def test_carry_candidate_moves_a_superseded_resolution_onto_the_new_fork_main(tmp_path, monkeypatch):
+    """HERMES-17: a fork commit landing after a resolution must not throw the resolution away."""
+    for k, v in {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+                 "GIT_COMMITTER_EMAIL": "t@t"}.items():
+        monkeypatch.setenv(k, v)
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    (repo / "shared.txt").write_text("base\n")
+    git(repo, "add", "shared.txt")
+    git(repo, "commit", "-qm", "base")
+    git(repo, "checkout", "-q", "-b", "up")
+    (repo / "shared.txt").write_text("upstream\n")
+    git(repo, "commit", "-qam", "up")
+    tag = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "main")
+    (repo / "shared.txt").write_text("fork\n")
+    git(repo, "commit", "-qam", "fork")
+    old_main = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "-b", "cand")
+    subprocess.run(["git", "-C", str(repo), "merge", "-q", "--no-ff", "-m", "m", tag], capture_output=True)
+    (repo / "shared.txt").write_text("fork on upstream\n")  # the resolver's conflict resolution
+    git(repo, "commit", "-qam", "resolved merge")
+    commit(repo, "followup")
+    new_main = commit_on(repo, "main", "landed-later")
+    g = hu.Git(repo)
+    assert not hu.candidate_is_current(g, "cand", new_main, tag)
+
+    monkeypatch.setattr(hu, "STATE", tmp_path / "state")
+    run = type("R", (), {"id": "t", "log": staticmethod(lambda m: None)})()
+    ref = hu.carry_candidate(g, run, "cand", new_main, tag, tag, push=False)
+    assert ref == hu.CARRY_BRANCH
+    assert hu.candidate_is_current(g, ref, new_main, tag)
+    assert git(repo, "show", f"{ref}:shared.txt") == "fork on upstream"  # resolution kept
+    assert git(repo, "show", f"{ref}:landed-later") == "landed-later"  # new fork commit carried
+    assert git(repo, "show", f"{ref}:followup") == "followup"  # follow-up replayed
+    assert old_main
+
+
+def test_carry_candidate_gives_up_when_new_fork_commits_conflict(tmp_path, monkeypatch):
+    for k, v in {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+                 "GIT_COMMITTER_EMAIL": "t@t"}.items():
+        monkeypatch.setenv(k, v)
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    (repo / "shared.txt").write_text("base\n")
+    git(repo, "add", "shared.txt")
+    git(repo, "commit", "-qm", "base")
+    git(repo, "checkout", "-q", "-b", "up")
+    (repo / "shared.txt").write_text("upstream\n")
+    git(repo, "commit", "-qam", "up")
+    tag = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "checkout", "-q", "-b", "cand")
+    git(repo, "merge", "-q", "--no-ff", "-m", "m", tag)
+    git(repo, "checkout", "-q", "main")
+    (repo / "shared.txt").write_text("fork rewrote it\n")
+    git(repo, "commit", "-qam", "fork")
+    new_main = git(repo, "rev-parse", "HEAD")
+    monkeypatch.setattr(hu, "STATE", tmp_path / "state")
+    run = type("R", (), {"id": "t", "log": staticmethod(lambda m: None)})()
+    assert hu.carry_candidate(hu.Git(repo), run, "cand", new_main, tag, tag, push=False) is None
+
+
 def test_resolvable_plugins_reads_catalog_and_bundled_names(tmp_path):
     subprocess.run(["git", "init", "-q", "-b", "main", str(tmp_path)], check=True)
     (tmp_path / "plugin-catalog").mkdir()

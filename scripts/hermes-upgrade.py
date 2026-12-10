@@ -1113,6 +1113,10 @@ def _run(a: argparse.Namespace, run: Run) -> int:
             run.step("candidate", source="resolver", ref=cand_ref)
         else:
             run.log(f"{FORK}/{CANDIDATE_BRANCH} is not a merge of {fork_main[:10]} and {tag}; superseded")
+            carried = carry_candidate(g, run, f"{FORK}/{CANDIDATE_BRANCH}", fork_main, tag, tag_sha, push=not a.dry_run)
+            if carried:
+                cand_ref = carried
+                run.step("candidate", source="carried resolver", ref=cand_ref)
     if cand_ref is None:
         pred = sh(["git", "-C", str(g.path), "merge-tree", "--write-tree", "--name-only", "--no-messages", fork_main, tag])
         conflicted = [ln for ln in pred.stdout.splitlines()[1:] if ln.strip()] if pred.returncode == 1 else []
@@ -1146,6 +1150,69 @@ def _run(a: argparse.Namespace, run: Run) -> int:
     if names != ALL_GATES:
         return fail_action(run, "gates", "a promotion needs all gates G1-G7", tag)
     return promote_and_deploy(run, g, tag, cand_sha, fork_main, inst["gateway"])
+
+
+CARRY_BRANCH = "upgrade/candidate-carried"
+
+
+def carry_candidate(g: Git, run: Run, ref: str, fork_main: str, tag: str, tag_sha: str, *, push: bool) -> str | None:
+    """Carry a superseded resolver candidate onto the current fork main, so one fork commit landing
+    between a resolution and the next run does not throw the resolution away (HERMES-17).
+
+    The resolver's merge M has parents (old main, tag). The new merge has parents (fork main, tag) and
+    the tree M + diff(old main -> fork main), applied 3-way; the resolver's linear follow-ups are then
+    cherry-picked. Any conflict gives up (None) and the caller files the usual conflict ticket. The
+    gates still judge the result. ``push`` updates the fork's candidate branch (with a lease); a dry
+    run keeps the carried candidate local."""
+    merge = old_main = None
+    follow: list[str] = []
+    for line in g("rev-list", "--first-parent", "--parents", "-n", "200", ref).splitlines():
+        parts = line.split()
+        if len(parts) == 3 and tag_sha in parts[1:]:
+            merge, old_main = parts[0], next(p for p in parts[1:] if p != tag_sha)
+            break
+        if len(parts) != 2:
+            return None  # another merge on the line: not a resolver candidate
+        follow.append(parts[0])
+    if not merge or g.rc("merge-base", "--is-ancestor", old_main, fork_main) != 0:
+        return None  # no resolver merge for this tag, or the fork main was rewritten
+    wt = worktree(g, "carry", fork_main)
+    w = Git(wt)
+    nr = ["-c", "rerere.enabled=false"]
+
+    def give_up(why: str) -> None:
+        run.log(f"carry {merge[:10]} onto {fork_main[:10]}: {why}; falling back to a fresh merge")
+        sh(["git", "-C", str(wt), "merge", "--abort"])
+        sh(["git", "-C", str(wt), "cherry-pick", "--abort"])
+
+    sh(["git", "-C", str(wt), *nr, "merge", "--no-commit", "--no-ff", tag])  # conflicts expected: tree is replaced
+    w("read-tree", "--reset", "-u", merge)
+    w("clean", "-fdq")
+    delta = sh(["git", "-C", str(wt), "diff", "--binary", old_main, fork_main])
+    if delta.stdout.strip():
+        r = subprocess.run(["git", "-C", str(wt), *nr, "apply", "--3way", "--index"], input=delta.stdout,
+                           text=True, capture_output=True, timeout=900)
+        unmerged = w("diff", "--name-only", "--diff-filter=U", check=False)
+        if r.returncode != 0 or unmerged:
+            give_up("the fork commits since the resolution conflict: "
+                    + (unmerged.replace("\n", ", ") or (r.stderr or r.stdout).strip()[-300:]))
+            return None
+    w("commit", "-q", "-m",
+      f"merge(upstream): {tag} into the fork\n\nCarried from resolver merge {merge[:10]} (on {old_main[:10]}) onto "
+      f"{fork_main[:10]} by hermes-upgrade run {run.id}.")
+    for c in reversed(follow):
+        if sh(["git", "-C", str(wt), *nr, "cherry-pick", "--allow-empty", "-x", c]).returncode != 0:
+            give_up(f"follow-up {c[:10]} does not apply")
+            return None
+    head = w("rev-parse", "HEAD")
+    run.log(f"carried resolver candidate {merge[:10]} onto {fork_main[:10]}: {head[:10]} ({len(follow)} follow-up(s))")
+    if not push:
+        g("branch", "-f", CARRY_BRANCH, head)
+        return CARRY_BRANCH
+    old = g("rev-parse", ref)
+    g("push", "-q", f"--force-with-lease=refs/heads/{CANDIDATE_BRANCH}:{old}", FORK, f"{head}:refs/heads/{CANDIDATE_BRANCH}")
+    g("fetch", "-q", FORK, f"+refs/heads/{CANDIDATE_BRANCH}:refs/remotes/{FORK}/{CANDIDATE_BRANCH}")
+    return f"{FORK}/{CANDIDATE_BRANCH}"
 
 
 def candidate_is_current(g: Git, ref: str, fork_main: str, tag_sha: str) -> bool:
