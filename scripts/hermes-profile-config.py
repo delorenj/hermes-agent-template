@@ -452,8 +452,32 @@ def backup(paths: list[Path], tag: str) -> Path | None:
     return dest_root
 
 
+# Top-level keys the Hermes runtime writes into a HOME's config.yaml as its own one-time bookkeeping
+# ("rows this home has had installed"). They are per-home state, not configuration: a render keeps the
+# home's value and `check` does not call it drift. Rendering the base's value over them erased the
+# record and made the runtime redo its left-core / default-plugin installs (HERMES-19, v1.0.0 deploy).
+HOME_RUNTIME_KEYS = ("_left_core_installed", "_left_core_scoped", "_left_core_used", "_default_plugins_installed")
+
+
+def keep_home_runtime_state(expected: dict, current: Any) -> dict:
+    """*expected* with the home's own runtime bookkeeping keys taken from *current* (when it has them)."""
+    if not isinstance(current, dict) or not any(k in current for k in HOME_RUNTIME_KEYS):
+        return expected
+    out = dict(expected)
+    for key in HOME_RUNTIME_KEYS:
+        if key in current:
+            out[key] = current[key]
+    return out
+
+
 def write_generated(path: Path, merged: dict) -> None:
-    """Write the rendered config, replacing a symlink with a real file."""
+    """Write the rendered config, replacing a symlink with a real file. The home's runtime bookkeeping
+    keys (HOME_RUNTIME_KEYS) in the file being replaced survive the render."""
+    if path.exists() and not path.is_symlink():
+        try:
+            merged = keep_home_runtime_state(merged, load_yaml(path))
+        except Exception:  # noqa: BLE001 - an unreadable old file has nothing to keep
+            pass
     descriptor, name = tempfile.mkstemp(prefix=f".{path.name}.render-", dir=path.parent)
     tmp = Path(name)
     try:
@@ -701,7 +725,7 @@ def is_render_of(current: Any, base: dict, delta: dict, profile, *, registry: Pa
     """
     if not isinstance(current, dict):
         return False
-    expected = expected_config(base, delta, profile, registry=registry)
+    expected = keep_home_runtime_state(expected_config(base, delta, profile, registry=registry), current)
     return current == expected or without_render_pins(current) == without_render_pins(expected)
 
 
@@ -712,7 +736,7 @@ def profile_state(pdir: Path, base: dict) -> Tuple[dict, dict, dict, bool]:
     is_link = cfg_path.is_symlink()
     delta = load_yaml(delta_path)
     current = load_yaml(cfg_path)
-    expected = expected_config(base, delta, pdir.name)
+    expected = keep_home_runtime_state(expected_config(base, delta, pdir.name), current)
     return delta, current, expected, is_link
 
 
