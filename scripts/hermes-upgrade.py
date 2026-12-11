@@ -429,8 +429,19 @@ def run_tests(tree: Path, files: list[str], run: Run, tag: str, timeout: int = 7
     text = r.stdout + r.stderr
     (run.dir / f"tests-{tag}.log").write_text(text)
     failed = failed_files(text)
-    return {"failed": failed, "ids": failed_ids(text), "rc": r.returncode,
+    ids, flaky = split_flaky(failed_ids(text), failed)
+    return {"failed": failed, "ids": ids, "flaky": flaky, "rc": r.returncode,
             "tail": "\n".join(text.strip().splitlines()[-6:])}
+
+
+def split_flaky(ids: list[str], failed: list[str]) -> tuple[list[str], list[str]]:
+    """run_tests.sh retries a failing file and echoes the first attempt's `FAILED` lines even when the retry
+    passes (`⚠ FLAKY`). Only a file the runner finally marks ✗ fails; ids from other files are flakes, which a
+    gate reports but does not count (a 5s thread wait under a loaded box is not a regression)."""
+    final = set(failed)
+    kept = [i for i in ids if i.split("::")[0] in final]
+    flaky = sorted({i.split("::")[0] for i in ids if i.split("::")[0] not in final})
+    return kept, flaky
 
 
 def worktree(g: Git, name: str, ref: str) -> Path:
@@ -453,8 +464,9 @@ def gate_g2(ctx: dict) -> tuple[bool, str]:
     files = fork_test_files(g, ctx["candidate"])
     cand_tree = worktree(g, "cand", ctx["candidate"])
     res = run_tests(cand_tree, files, run, "g2-candidate")
+    flaky = f"; flaky (passed on retry): {res['flaky']}" if res.get("flaky") else ""
     if not res["failed"] and res["rc"] == 0:
-        return True, f"{len(files)} fork test files pass"
+        return True, f"{len(files)} fork test files pass{flaky}"
     base_tree = worktree(g, "base", f"{FORK}/main")
     base = run_tests(base_tree, res["failed"] or files, run, "g2-baseline")
     new_ids = sorted(set(res["ids"]) - set(base["ids"]))
@@ -462,7 +474,7 @@ def gate_g2(ctx: dict) -> tuple[bool, str]:
     if base["rc"] != 0 and not base["failed"]:
         return False, f"the baseline run on the old fork failed without naming a file (rc={base['rc']}): not a usable baseline\n{base['tail']}"
     if not new and res["failed"]:
-        return True, f"{len(res['failed'])} failing file(s), all failing on the old fork too: {res['failed'][:5]}"
+        return True, f"{len(res['failed'])} failing file(s), all failing on the old fork too: {res['failed'][:5]}{flaky}"
     return False, f"new failures vs the old fork: {new or 'runner rc=%s' % res['rc']}\n{res['tail']}"
 
 

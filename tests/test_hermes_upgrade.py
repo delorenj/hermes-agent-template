@@ -352,3 +352,20 @@ def test_file_ticket_comments_when_the_key_was_filed_with_another_payload(monkey
     run = type("R", (), {"log": staticmethod(lambda m: None)})()
     assert hu.file_ticket(run, "k", "title", "new evidence") == "HERMES-15"
     assert calls[-1][:3] == ["px", "comment", "HERMES-15"] and "new evidence" in calls[-1][-1]
+
+
+def test_a_file_that_passes_on_retry_is_a_flake_not_a_failure():
+    """Run 20261210T234358Z: two thread-timing tests failed attempt 1, passed the retry, and G2 still went red."""
+    text = """  [ 50% | 1/2 | ✓1 | ✗ 0] ✓ tests/gateway/test_approval_reroute.py (11p, 40s)
+  tests/gateway/test_approval_reroute.py
+⚠ FLAKY: failed on attempt 1, passed on retry (attempt 2). Fix the flake — do not ignore this.
+--- first-attempt output ---
+FAILED tests/gateway/test_approval_reroute.py::test_denying_in_the_home_channel_still_denies
+  [100% | 2/2 | ✓1 | ✗ 1] ✗ tests/pm/test_install_states_gc.py (7f, 18s)
+FAILED tests/pm/test_install_states_gc.py::test_held_orphan_is_kept
+"""
+    failed = hu.failed_files(text)
+    assert failed == ["tests/pm/test_install_states_gc.py"]
+    ids, flaky = hu.split_flaky(hu.failed_ids(text), failed)
+    assert ids == ["tests/pm/test_install_states_gc.py::test_held_orphan_is_kept"]
+    assert flaky == ["tests/gateway/test_approval_reroute.py"]
