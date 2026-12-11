@@ -35,6 +35,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -81,13 +82,37 @@ def now_utc() -> dt.datetime:
 
 
 def sh(args: list[str], cwd: Path | str | None = None, timeout: int = 600, env: dict | None = None,
-       check: bool = False) -> subprocess.CompletedProcess[str]:
+       check: bool = False, log: Path | None = None) -> subprocess.CompletedProcess[str]:
+    """Run a command with no stdin, in its own process group. On a timeout the WHOLE group is killed: a
+    timed-out deploy step must not leave pnpm/node grandchildren writing the checkout a rollback resets.
+    ``log`` streams stdout+stderr to a file as it runs, so a timeout still shows where the step stood."""
     e = {**os.environ, "GIT_TERMINAL_PROMPT": "0", **(env or {})}
+    fh = open(log, "w") if log else None  # noqa: SIM115 - closed below
+    p = subprocess.Popen(args, cwd=cwd, text=True, env=e, stdin=subprocess.DEVNULL, start_new_session=True,
+                         stdout=fh or subprocess.PIPE, stderr=subprocess.STDOUT if fh else subprocess.PIPE)
     try:
-        r = subprocess.run(args, cwd=cwd, text=True, capture_output=True, timeout=timeout, env=e)
-    except subprocess.TimeoutExpired as exc:
-        out = exc.stdout.decode() if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-        r = subprocess.CompletedProcess(args, 124, out, f"timed out after {timeout}s")
+        out, err = p.communicate(timeout=timeout)
+        r = subprocess.CompletedProcess(args, p.returncode, out or "", err or "")
+    except subprocess.TimeoutExpired:
+        for sig, wait in ((signal.SIGTERM, 30), (signal.SIGKILL, 30)):
+            try:
+                os.killpg(p.pid, sig)
+                p.communicate(timeout=wait)
+                break
+            except ProcessLookupError:
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        r = subprocess.CompletedProcess(args, 124, "", f"timed out after {timeout}s")
+    finally:
+        if fh:
+            fh.close()
+    if log:
+        text = log.read_text(errors="replace")
+        r = subprocess.CompletedProcess(args, r.returncode, text,
+                                        r.stderr if r.returncode == 124 else "")
+        if r.returncode == 124:
+            r.stderr = f"timed out after {timeout}s (log {log}); last output: " + text.strip()[-300:]
     if check and r.returncode != 0:
         raise RuntimeError(f"{' '.join(args[:4])}...: rc={r.returncode} {(r.stderr or r.stdout).strip()[-400:]}")
     return r
@@ -930,14 +955,17 @@ def swap(run: Run, to_sha: str, config_from: Path | None, *, allow_reset: bool =
     else:
         g("merge", "--ff-only", to_sha)
     env = {"HERMES_HOME": str(HERMES_HOME)}
-    r = sh(heavy(venv_sync_cmd(INSTALL, py)), env=env, timeout=3600)
+    # The deploy window (tree swapped, gateway still on the old code) runs at normal weight: under `heavy`
+    # (CPUWeight=10) a busy box starved the v1.0.0 product builds past the timeout (HERMES-19). Each step
+    # streams to the run dir, so a failure or timeout shows where it stood.
+    r = sh(venv_sync_cmd(INSTALL, py), env=env, timeout=3600, log=run.dir / "deploy-venv-sync.log")
     if r.returncode != 0:
         return False, "venv_sync failed: " + (r.stderr or r.stdout).strip()[-400:]
     r = sh(venv_sync_cmd(INSTALL, py, ["--check"]), env=env, timeout=600)
     if "current" not in (r.stdout + r.stderr).lower() or "would-sync" in (r.stdout + r.stderr).lower():
         return False, "venv_sync --check is not 'current': " + (r.stdout + r.stderr).strip()[-300:]
-    r = sh(heavy([str(py), "-I", "-B", "-u", str(INSTALL / "hermes_cli/source_completion.py"), "--source", str(INSTALL),
-                  "--finish-update"]), env=env, timeout=1800)
+    r = sh([str(py), "-I", "-B", "-u", str(INSTALL / "hermes_cli/source_completion.py"), "--source", str(INSTALL),
+            "--finish-update"], env=env, timeout=3600, log=run.dir / "deploy-finish-update.log")
     if r.returncode != 0:
         return False, "source_completion --finish-update failed: " + (r.stderr or r.stdout).strip()[-300:]
     if config_from and config_from.exists():
@@ -1285,6 +1313,12 @@ def promote_and_deploy(run: Run, g: Git, tag: str, cand_sha: str, old_sha: str, 
         return run.finish("deployed", 0, tag=tag, candidate=cand_sha, previous=old_sha)
     run.log(f"DEPLOY FAILED ({detail}); rolling back to {old_sha[:10]}")
     rb = do_rollback(run, old_sha, snap)
+    # Fork main is "what the fleet runs" (precheck refuses an install that differs from it). Leaving the
+    # promoted candidate on main after a rollback blocks every later run; put main back, with a lease so a
+    # commit another agent pushed on top is never discarded (then the precheck says so).
+    r = sh(["git", "-C", str(g.path), "push", f"--force-with-lease=refs/heads/main:{cand_sha}", FORK,
+            f"{old_sha}:refs/heads/main"], timeout=900)
+    rb += "; fork main restored" if r.returncode == 0 else f"; fork main NOT restored: {(r.stderr + r.stdout).strip()[-200:]}"
     tkt = file_ticket(run, f"hermes-upgrade:{tag}:rollback", f"hermes-upgrade: {tag} deploy rolled back",
                       f"{detail}\n\nRolled back to {old_sha}: {rb}\nAdd {tag} to upgrade/hold.toml with this ticket until fixed.\nRun: {run.dir}",
                       priority="urgent")

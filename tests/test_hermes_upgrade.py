@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -369,3 +370,20 @@ FAILED tests/pm/test_install_states_gc.py::test_held_orphan_is_kept
     ids, flaky = hu.split_flaky(hu.failed_ids(text), failed)
     assert ids == ["tests/pm/test_install_states_gc.py::test_held_orphan_is_kept"]
     assert flaky == ["tests/gateway/test_approval_reroute.py"]
+
+
+def test_sh_kills_the_whole_process_group_on_timeout_and_keeps_the_log(tmp_path):
+    """HERMES-19: a timed-out deploy step left no output, and its grandchildren could outlive it."""
+    marker = tmp_path / "grandchild-alive"
+    log = tmp_path / "step.log"
+    script = f"echo started; (sleep 3; touch {marker}) & sleep 30"
+    r = hu.sh(["bash", "-c", script], timeout=1, log=log)
+    assert r.returncode == 124
+    assert "started" in r.stdout and "started" in r.stderr  # the timeout names the last output
+    time.sleep(4)
+    assert not marker.exists(), "the backgrounded grandchild survived the timeout"
+
+
+def test_sh_gives_commands_no_stdin():
+    r = hu.sh(["bash", "-c", "read x && echo got-input || echo no-input"], timeout=10)
+    assert r.stdout.strip() == "no-input"
