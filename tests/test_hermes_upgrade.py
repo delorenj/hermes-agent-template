@@ -402,3 +402,13 @@ def test_wait_checkout_free_waits_for_a_held_lock(tmp_path, monkeypatch):
     assert hu.wait_checkout_free(run, timeout=1) is False
     threading.Timer(1.0, fh.close).start()
     assert hu.wait_checkout_free(run, timeout=20) is True
+
+
+def test_restart_gateway_judges_a_slow_boot_by_gateway_state(monkeypatch):
+    """HERMES-19: the restart helper's clock ran out 74 s into the new gateway's boot."""
+    monkeypatch.setattr(hu, "sh", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "restart did NOT complete"))
+    states = iter([{"state": "starting", "code_sha": "new"}, {"state": "running", "code_sha": "new"}])
+    monkeypatch.setattr(hu, "install_state", lambda: {"gateway": next(states)})
+    monkeypatch.setattr(hu.time, "sleep", lambda s: None)
+    run = type("R", (), {"log": staticmethod(lambda m: None)})()
+    assert hu.restart_gateway(run, "r", expect_sha="new", boot_wait=60) is True

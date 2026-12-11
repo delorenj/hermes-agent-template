@@ -906,7 +906,8 @@ def converge_plugins(rows: list[dict], snap: Path) -> None:
     for row in changed:
         preflight_plugin(row)
     snapshot_plugins(snap, changed)
-    for row in changed:
+
+    def install(row: dict) -> None:
         identifier = row["repo"] + (f"#{row['subdir']}" if row["subdir"] else "")
         catalog = {"name": row["name"], "repo": row["repo"], "tier": row["tier"], "pin": row["wanted"]}
         code = (f"import sys; sys.path.insert(0, {str(INSTALL)!r}); "
@@ -924,6 +925,17 @@ def converge_plugins(rows: list[dict], snap: Path) -> None:
                 or provenance.get("repo") != row["repo"] or provenance.get("sha") != row["wanted"]
                 or record.get("source") != identifier):
             raise RuntimeError(f"plugin {row['name']} install provenance mismatch")
+
+    # Each row is its own profile home and plugin dir. Run serially (one install a minute) the v1.0.0
+    # deploy spent 49 min here with the tree already swapped (HERMES-19); a pool keeps that window short.
+    # Rows sharing one plugin dir stay in one worker, in order.
+    groups: dict[str, list[dict]] = {}
+    for row in changed:
+        groups.setdefault(str(row["path"].parent), []).append(row)
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(8, len(groups))) as pool:
+        for fut in [pool.submit(lambda rows: [install(r) for r in rows], rows) for rows in groups.values()]:
+            fut.result()
     remaining = [r for r in catalog_skew(Git(INSTALL), "HEAD") if r["installed"] != r["wanted"]]
     if remaining:
         raise RuntimeError(f"plugins remain skewed after install: {remaining}")
@@ -1051,13 +1063,32 @@ def restore_snapshot(snap: Path) -> None:
     sh([sys.executable, str(HERE / "hermes-profile-config.py"), "render", "--all"], timeout=900)
 
 
-def restart_gateway(run: Run, reason: str) -> bool:
+def restart_gateway(run: Run, reason: str, expect_sha: str | None = None, boot_wait: int = 1800) -> bool:
     """The one coalesced restart. Fallback ordering until infra grows `--between` (HERMES ticket): the
-    swap has already put the new code on disk; the restart waits for idle and drains the old process."""
+    swap has already put the new code on disk; the restart waits for idle and drains the old process.
+
+    hermes-gateway-restart's own clock (HGR_RESTART_TIMEOUT) covers drain + stop + boot. On 2026-12-10 the
+    old gateway drained for 28 min and the clock ran out 74 s into the v1.0.0 boot; the deploy rolled
+    back a gateway that was still starting, and the rollback's tree reset crashed it mid-import (HERMES-19).
+    So the clock is widened, and when it still runs out the gateway is judged by gateway_state.json: a
+    gateway that reports ``running``/``degraded`` on ``expect_sha`` within ``boot_wait`` is a success."""
     run.log(f"hermes-gateway-restart --reason {reason!r}")
-    r = sh([str(HOME / ".local/bin/hermes-gateway-restart"), "--reason", reason, "--foreground"], timeout=3600)
+    r = sh([str(HOME / ".local/bin/hermes-gateway-restart"), "--reason", reason, "--foreground"], timeout=7200,
+           env={"HGR_RESTART_TIMEOUT": "3600"})
     run.log((r.stdout + r.stderr).strip()[-600:])
-    return r.returncode == 0
+    if r.returncode == 0 or not expect_sha:
+        return r.returncode == 0
+    run.log(f"restart helper gave up; waiting up to {boot_wait}s for the gateway to report running on {expect_sha[:10]}")
+    deadline = time.monotonic() + boot_wait
+    while time.monotonic() < deadline:
+        gw = install_state()["gateway"]
+        if gw.get("code_sha") == expect_sha and gw.get("state") in ("running", "degraded"):
+            run.log(f"gateway is {gw['state']} on {expect_sha[:10]}")
+            return True
+        time.sleep(15)
+    gw = install_state()["gateway"]
+    run.log(f"gateway still {gw.get('state')} on {str(gw.get('code_sha'))[:10]} after {boot_wait}s")
+    return False
 
 
 def verify(run: Run, expect_sha: str, before: dict[str, Any]) -> tuple[bool, list[str]]:
@@ -1337,7 +1368,7 @@ def promote_and_deploy(run: Run, g: Git, tag: str, cand_sha: str, old_sha: str, 
     run.step("deploy", to=cand_sha[:10])
     ok, detail = swap(run, cand_sha, run.dir / "base-config.migrated.yaml")
     if ok:
-        ok = restart_gateway(run, f"hermes-upgrade {old_sha[:10]} -> {tag} ({cand_sha[:10]})")
+        ok = restart_gateway(run, f"hermes-upgrade {old_sha[:10]} -> {tag} ({cand_sha[:10]})", expect_sha=cand_sha)
         detail = detail if ok else "gateway restart did not complete"
     if ok:
         sh(["systemctl", "--user", "restart", "hermes-dashboard.service"], timeout=120)
@@ -1368,7 +1399,7 @@ def do_rollback(run: Run, to_sha: str, snap: Path | None) -> str:
     if snap:
         restore_snapshot(snap)
     if ok:
-        ok = restart_gateway(run, f"hermes-upgrade rollback to {to_sha[:10]}")
+        ok = restart_gateway(run, f"hermes-upgrade rollback to {to_sha[:10]}", expect_sha=to_sha)
     return "ok" if ok else f"FAILED: {detail}"
 
 
