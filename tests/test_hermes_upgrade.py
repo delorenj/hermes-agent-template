@@ -387,3 +387,18 @@ def test_sh_kills_the_whole_process_group_on_timeout_and_keeps_the_log(tmp_path)
 def test_sh_gives_commands_no_stdin():
     r = hu.sh(["bash", "-c", "read x && echo got-input || echo no-input"], timeout=10)
     assert r.stdout.strip() == "no-input"
+
+
+def test_wait_checkout_free_waits_for_a_held_lock(tmp_path, monkeypatch):
+    import fcntl
+    import threading
+    (tmp_path / ".git").mkdir()
+    lock = tmp_path / ".git" / "hermes-update.lock"
+    lock.write_text("4242\n")
+    monkeypatch.setattr(hu, "INSTALL", tmp_path)
+    run = type("R", (), {"log": staticmethod(lambda m: None)})()
+    fh = open(lock)
+    fcntl.flock(fh, fcntl.LOCK_EX)
+    assert hu.wait_checkout_free(run, timeout=1) is False
+    threading.Timer(1.0, fh.close).start()
+    assert hu.wait_checkout_free(run, timeout=20) is True

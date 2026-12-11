@@ -935,6 +935,34 @@ def venv_sync_cmd(root: Path, py: Path, extra: list[str] | None = None) -> list[
     return [str(py), "-I", "-c", vs, "--project-root", str(root), *(extra or [])]
 
 
+def wait_checkout_free(run: Run, timeout: int = 1200) -> bool:
+    """Wait until no Hermes process holds the install's checkout lock (``.git/hermes-update.lock``).
+    Any `hermes` launch may take it for a launch-time repair (a Candybar cron run held it 5+ min on
+    2026-12-10) and an update tail refuses at once while it is held (HERMES-19). Probe only: the
+    lock is released immediately, so the next step takes it for itself."""
+    path = INSTALL / ".git" / "hermes-update.lock"
+    deadline = time.monotonic() + timeout
+    noted = False
+    while True:
+        try:
+            fd = os.open(path, os.O_RDONLY)
+        except FileNotFoundError:
+            return True
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                return False
+            if not noted:
+                holder = path.read_text(errors="ignore").split("\n", 1)[0].strip()
+                run.log(f"checkout lock held (holder pid {holder or '?'}); waiting up to {timeout}s")
+                noted = True
+            time.sleep(5)
+        finally:
+            os.close(fd)
+
+
 def swap(run: Run, to_sha: str, config_from: Path | None, *, allow_reset: bool = False) -> tuple[bool, str]:
     """The deploy swap, in the install. ff-only for an upgrade; reset only for a rollback."""
     g = Git(INSTALL)
@@ -950,6 +978,8 @@ def swap(run: Run, to_sha: str, config_from: Path | None, *, allow_reset: bool =
     clash = sorted(new_paths & untracked)
     if clash:
         return False, f"untracked install files would be overwritten: {clash[:5]}"
+    if not wait_checkout_free(run):
+        return False, "the install's checkout lock stayed held for 20 min; another Hermes update owns it"
     if allow_reset:
         g("reset", "--hard", to_sha)
     else:
@@ -964,8 +994,15 @@ def swap(run: Run, to_sha: str, config_from: Path | None, *, allow_reset: bool =
     r = sh(venv_sync_cmd(INSTALL, py, ["--check"]), env=env, timeout=600)
     if "current" not in (r.stdout + r.stderr).lower() or "would-sync" in (r.stdout + r.stderr).lower():
         return False, "venv_sync --check is not 'current': " + (r.stdout + r.stderr).strip()[-300:]
-    r = sh([str(py), "-I", "-B", "-u", str(INSTALL / "hermes_cli/source_completion.py"), "--source", str(INSTALL),
-            "--finish-update"], env=env, timeout=3600, log=run.dir / "deploy-finish-update.log")
+    finish = [str(py), "-I", "-B", "-u", str(INSTALL / "hermes_cli/source_completion.py"), "--source", str(INSTALL),
+              "--finish-update"]
+    for attempt in range(3):
+        if not wait_checkout_free(run):
+            return False, "the install's checkout lock stayed held for 20 min; another Hermes update owns it"
+        r = sh(finish, env=env, timeout=3600, log=run.dir / f"deploy-finish-update-{attempt + 1}.log")
+        if r.returncode == 0 or "already running" not in (r.stdout + r.stderr):
+            break
+        run.log(f"finish-update attempt {attempt + 1} lost the checkout lock to another Hermes process; retrying")
     if r.returncode != 0:
         return False, "source_completion --finish-update failed: " + (r.stderr or r.stdout).strip()[-300:]
     if config_from and config_from.exists():
