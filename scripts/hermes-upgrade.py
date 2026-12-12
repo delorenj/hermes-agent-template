@@ -1073,8 +1073,10 @@ def restart_gateway(run: Run, reason: str, expect_sha: str | None = None, boot_w
     So the clock is widened, and when it still runs out the gateway is judged by gateway_state.json: a
     gateway that reports ``running``/``degraded`` on ``expect_sha`` within ``boot_wait`` is a success."""
     run.log(f"hermes-gateway-restart --reason {reason!r}")
-    r = sh([str(HOME / ".local/bin/hermes-gateway-restart"), "--reason", reason, "--foreground"], timeout=7200,
-           env={"HGR_RESTART_TIMEOUT": "3600"})
+    # The clock that ran out on 2026-12-11/12 is the readiness wait (--boot-timeout, default 10 min), which
+    # starts once `hermes gateway restart` returns and so also covers the old process's drain.
+    r = sh([str(HOME / ".local/bin/hermes-gateway-restart"), "--reason", reason, "--foreground",
+            "--boot-timeout", "45"], timeout=7200, env={"HGR_RESTART_TIMEOUT": "3600"})
     run.log((r.stdout + r.stderr).strip()[-600:])
     if r.returncode == 0 or not expect_sha:
         return r.returncode == 0
