@@ -1513,6 +1513,20 @@ def cmd_soak(a: argparse.Namespace) -> int:
         print(f"soak: {len(other)} fleet drift item(s) unrelated to the deploy (owned by their own tickets), not a soak finding")
     if r.returncode not in (0, 1):
         findings.append(f"fleet drift report exit {r.returncode}")
+    # A fork commit landed without a Fork-Row trailer or inventory row fails G1 at the next Sunday run, a
+    # week after the fact. Checking here gives its owner the week to map it before the upgrade is blocked.
+    ok, out = run_inventory(Git(INSTALL), "HEAD", "origin/main")
+    print(f"soak: fork inventory: {out.splitlines()[-1] if out else '(no output)'}")
+    if not ok:
+        problems = [ln for ln in out.splitlines() if ln.startswith("FAIL")]
+        findings.append(f"fork inventory: {len(problems)} problem(s) would block the next hermes-upgrade run")
+        shas = sorted(set(re.findall(r"\bunmapped fork commit ([0-9a-f]{7,40})", out))) or ["other"]
+        file_ticket(Run("soak"), f"hermes-upgrade:inventory:{'+'.join(s[:10] for s in shas)}",
+                    "hermes-upgrade: fork inventory check fails (next Sunday run will be blocked)",
+                    "`scripts/fork_inventory.py check` on the install HEAD reports:\n\n"
+                    + "\n".join(problems[:40])
+                    + "\n\nFix: add or extend a `[[row]]` in fork/inventory.toml listing each commit, or amend the "
+                      "commit with a `Fork-Row: <id>` trailer, then rerun the check (expect 0 problems).")
     if findings:
         print("SOAK FINDINGS:\n- " + "\n- ".join(findings))
         return 1

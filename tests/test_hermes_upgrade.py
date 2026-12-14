@@ -412,3 +412,28 @@ def test_restart_gateway_judges_a_slow_boot_by_gateway_state(monkeypatch):
     monkeypatch.setattr(hu.time, "sleep", lambda s: None)
     run = type("R", (), {"log": staticmethod(lambda m: None)})()
     assert hu.restart_gateway(run, "r", expect_sha="new", boot_wait=60) is True
+
+
+def test_soak_files_ticket_for_unmapped_fork_commit(monkeypatch, tmp_path):
+    monkeypatch.setattr(hu, "STATE", tmp_path)
+    monkeypatch.setattr(hu, "sh", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(hu, "classify_drift", lambda lines: ([], []))
+    monkeypatch.setattr(hu, "Git", lambda p: p)
+    monkeypatch.setattr(hu, "Run", lambda label: label)
+    out = "FAIL unmapped fork commit f9eef185ee 'fix(telegram): voice'\nFAILED: 74 fork commits, 73 mapped"
+    monkeypatch.setattr(hu, "run_inventory", lambda g, ref, up: (False, out))
+    filed = []
+    monkeypatch.setattr(hu, "file_ticket", lambda run, key, title, body: filed.append((key, body)) or "HERMES-1")
+    assert hu.cmd_soak(None) == 1
+    assert filed and filed[0][0] == "hermes-upgrade:inventory:f9eef185ee"
+    assert "f9eef185ee" in filed[0][1]
+
+
+def test_soak_clean_inventory_files_nothing(monkeypatch, tmp_path):
+    monkeypatch.setattr(hu, "STATE", tmp_path)
+    monkeypatch.setattr(hu, "sh", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(hu, "classify_drift", lambda lines: ([], []))
+    monkeypatch.setattr(hu, "Git", lambda p: p)
+    monkeypatch.setattr(hu, "run_inventory", lambda g, ref, up: (True, "OK: 75 fork commits, 75 mapped"))
+    monkeypatch.setattr(hu, "file_ticket", lambda *a, **k: pytest.fail("no ticket expected"))
+    assert hu.cmd_soak(None) == 0
