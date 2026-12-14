@@ -169,6 +169,13 @@ before the general reconcile below.
    answer in one comment (a `[tag]`-led comment such as `[px-agent:<client>]` is another agent's
    note even when Plane names the owner: it never answers a needs-input question for him); otherwise record the exact external blocker (credentials,
    third-party access, paid actions, undecided product decisions) and leave it.
+   **A hold must be able to wake.** When the blocker is a ticket on ANY board (a deploy-hub,
+   infra or tooling ticket included), link it: `px link add <blocker> <ref> --blocks`. Krebs
+   lifts the hold when the blocker finishes; an unnamed hold just sits for three days. A failed
+   ship or deploy is never a hold you "own the recovery of": retry it this pass (a rerun, a fresh
+   dry run once the cause clears), or file/find the ticket for its cause (`agent-tax` when the
+   tooling made the run fail; it lands in Todo) and link it. Code on main with no build is not
+   done, and it is not a reason to stop looking at the ticket.
 8. **Anti-stall.** Never end a pass with a handed-back ticket and a delivered verdict still
    unapplied. "Looks good, waiting on the operator" is not a pass state: apply the verdict or
    name the one missing thing.
