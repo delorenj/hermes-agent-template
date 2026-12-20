@@ -160,12 +160,12 @@ WAITING_SHOWN = 40
 STALE_HOURS = 48
 AGENT_COMMENT = re.compile(r"^(\[[A-Za-z0-9 _:.-]+\]|krebs\b|hermes\b|momo\b)", re.I)
 OWNER_BLOCKING = ("urgent", "high")
-# A live ask to the owner is a comment that starts `Jarad:`; a later comment that takes it back ends it
-# (same rules as the owner desk, tolt tools/owner-desk/classify.mjs).
-OWNER_ASK = re.compile(r"^(\[[^\]]*\]\s*)?jarad:", re.I)
-NOTHING_NEEDED = re.compile(
-    r"nothing (more )?(for|from|needed from|required (of|from)) (you|jarad)\b|no (owner |jarad )?(action|decision|approval|input|answer)s? (is |are )?(needed|required)\b|(agent|pm)-owned\b",
-    re.I)
+# An owner request may carry multiple transport tags before its address.
+OWNER_ASK = re.compile(r"^(?:\[[^\]]+\]\s*)*jarad:\s*", re.I)
+OWNER_ANSWER = re.compile(r"^(?:yes|yes,?\s+(?:agents?\s+do\s+all(?:\s+three)?|please\s+proceed)|you have my permission|i (?:approve|authorize|authorise))(?:[.!])?\s*$", re.I)
+ANSWER_DISPOSITION = re.compile(r"\b(?:your|jarad(?:'s|’s)|the owner(?:'s|’s))\s+(?:permission|reply|answer|approval)\s+(?:answers?|grants?|authori[sz]es?|approves?)\b", re.I)
+RESTRICTION = re.compile(r"\b(?:withdraw|revoke|rescind|cancel(?:led)?|do not|don't|not authori[sz]ed|no permission|hold|stop|wait|pending|needs? (?:owner |jarad(?:'s)? )?(?:approval|input))\b", re.I)
+REMAINING_INPUT = re.compile(r"\b(?:you|jarad|owner)\s+(?:must|still (?:need|needs)|need(?:s)? to|should)\s+(?:approve|authori[sz]e|decide|confirm|reply)|\b(?:approval|permission|input|decision)\s+(?:is\s+)?(?:still\s+)?(?:needed|required|pending)\b", re.I)
 # board-taxonomy: a colon label is a closed, declared axis. A create may carry bare words and the fleet's
 # open facet axes only; lifecycle:/agent: are automation's, repo: is px's, epic: would mint an epic.
 OPEN_AXES = ("risk:", "needs:", "xp:")
@@ -445,6 +445,107 @@ def is_mine(c: dict) -> bool:
     return comment_text(c).startswith(tag())
 
 
+def pm_plane_actor(repo: Path, ticket: dict) -> str:
+    """Resolve the active PM's adopted native actor from Flume, scoped to this board and ticket."""
+    try:
+        role = parse_yaml(_read(ROLE_DIR / "role.yaml"))
+        provider = role["ticket_provider"]
+        workspace, board_id = provider["workspace"], provider["board_id"]
+        scopes = _list(role.get("board_scope"))
+        ticket_scopes = [label for label in ticket["labels"] if label.startswith("repo:")]
+        if not workspace or not board_id or ticket.get("project") != board_id or len(ticket_scopes) != 1 or ticket_scopes[0] not in scopes:
+            return ""
+        p = subprocess.run(["flume", "identity", "show", agent_id(repo), "--json"], cwd=str(repo), capture_output=True, text=True, timeout=15)
+        data = json.loads(p.stdout)
+        ident = data["identity"]
+        binding = ident["bindings"]["plane"]
+        credential = data["credentials"]["plane"]
+        identifier = (project(repo).get("ticket_provider") or {}).get("identifier")
+        if (p.returncode or data.get("ok") is not True or data.get("employee") != agent_id(repo)
+                or ident.get("status") != "active" or binding.get("attribution_mode", "native") != "native"
+                or not binding.get("native_actor_id") or binding.get("principal") != binding.get("native_actor_id")
+                or binding.get("instance", "").rstrip("/").rsplit("/", 1)[-1] != workspace
+                or credential.get("verified") is not True or credential.get("evidence") != "provider"
+                or not identifier or identifier not in credential.get("boards", [])):
+            return ""
+        return binding["native_actor_id"]
+    except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+        return ""
+
+
+def approval_terms(text: str) -> set[str]:
+    ignored = {"jarad", "please", "three", "these", "those", "reply", "yes", "agents", "agent", "permission", "approval", "request", "requests", "answers", "grants", "your", "have", "the", "for", "and", "all", "are", "you", "with", "real", "steps", "step", "asked", "this", "that", "requested"}
+    return {word for word in re.findall(r"[a-z]{3,}", text.lower()) if word not in ignored}
+
+
+def blocking_restriction(text: str, scope_terms: set[str]) -> bool:
+    for sentence in re.split(r"(?<=[.!?])\s+", text):
+        sentence = re.sub(r"\bno\s+(?:further\s+)?(?:owner\s+)?(?:approval|permission|input|decision)\s+(?:is\s+)?(?:needed|required)\b|\b(?:i am )?clear(?:ing)? (?:only )?the (?:answered )?authorization hold\b|\bdo not duplicate (?:an )?existing (?:turn|dispatch)\b", "", sentence, flags=re.I)
+        if not RESTRICTION.search(sentence) and not REMAINING_INPUT.search(sentence):
+            continue
+        release = re.search(r"\b(?:deploy(?:ment)?|store.upload|publication|publish(?:ing)?)\b", sentence, re.I)
+        separate = re.search(r"\b(?:separate|existing)\b", sentence, re.I)
+        if (release and separate and not REMAINING_INPUT.search(sentence)
+                and not re.search(r"\b(?:withdraw|revoke|rescind)\b", sentence, re.I)
+                and not (approval_terms(sentence) & scope_terms)):
+            continue
+        return True
+    return False
+
+
+def answered_owner_ask(repo: Path, ticket: dict) -> bool:
+    """Accept only a single ordered request, explicit owner reply and attributable PM disposition.
+
+    The untagged reply is operational attribution under the PM role policy, not a native-human proof.
+    Multiple asks or later restrictions remain ambiguous and therefore held.
+    """
+    cs = ticket["comments"]
+    asks = [i for i, c in enumerate(cs) if OWNER_ASK.match(comment_text(c))]
+    if len(asks) != 1:
+        return False
+    actor = pm_plane_actor(repo, ticket)
+    if not actor:
+        return False
+    ask_i = asks[0]
+    for i in range(ask_i + 1, len(cs)):
+        answer = cs[i]
+        text = comment_text(answer)
+        try:
+            when = parse_ts(answer["created_at"])
+            after_ask = when > parse_ts(cs[ask_i]["created_at"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if (when.tzinfo is None or when < datetime(2026, 11, 29, tzinfo=timezone.utc) or not after_ask
+                or not answer.get("actor_id") or answer.get("actor_id") == actor or "actor_kind" not in answer
+                or answer.get("actor_kind") is not None or AGENT_COMMENT.match(text) or not OWNER_ANSWER.fullmatch(text)):
+            continue
+        for j in range(i + 1, len(cs)):
+            disposition = cs[j]
+            dt = comment_text(disposition)
+            try:
+                ordered = parse_ts(disposition["created_at"]) > when
+            except (KeyError, TypeError, ValueError):
+                continue
+            matching = ANSWER_DISPOSITION.search(dt)
+            # A disposition can preserve separate release restrictions, but an additional
+            # owner-input request means the shared needs-input label is not ours to clear.
+            remaining = re.sub(r"\bno\s+(?:further\s+)?(?:owner\s+)?(?:approval|permission|input|decision)\s+(?:is\s+)?(?:needed|required)\b", "", dt, flags=re.I)
+            ask_text = comment_text(cs[ask_i])
+            scope_terms = approval_terms(ask_text)
+            multiple = re.search(r"\b(?:two|three|four|five|\d+)\s+(?:setup\s+)?(?:steps|requests|items)\b", ask_text, re.I)
+            covers_all = not multiple or bool(re.search(r"\ball\b|\b(?:two|three|four|five|\d+)\s+requested\b", dt, re.I))
+            if (ordered and disposition.get("actor_id") == actor and matching and covers_all
+                    and not REMAINING_INPUT.search(remaining)
+                    and not blocking_restriction(remaining, scope_terms)
+                    and len(scope_terms & approval_terms(dt[matching.end():].split(".", 1)[0])) >= 2
+                    and not RESTRICTION.search(dt.split(".", 1)[0])
+                    and not any(blocking_restriction(comment_text(c), scope_terms) for c in cs[ask_i + 1:i])
+                    and not any(blocking_restriction(comment_text(c), scope_terms) for c in cs[i + 1:j])
+                    and not any(blocking_restriction(comment_text(c), scope_terms) for c in cs[j + 1:])):
+                return True
+    return False
+
+
 def fetch_ticket(repo: Path, ref: str) -> dict:
     t = None
     for attempt in range(4):  # Plane throttles a big board read: a refusal is retried, never a verdict
@@ -472,6 +573,7 @@ def fetch_ticket(repo: Path, ref: str) -> dict:
     kind_bug = any(l in ("bug", "kind:bug") for l in labels)
     return {
         "ref": ref,
+        "project": t.get("project"),
         "seq": int(ref.rsplit("-", 1)[1]),
         "name": t.get("name") or "",
         "lane": t.get("state_name") or "?",
@@ -1821,9 +1923,9 @@ def apply(repo: Path, plan_arg: str | None, board_only: bool = False) -> int:
             if t["group"] in ("completed", "cancelled"):
                 return record(i, w, "skip", f"already {t['lane']}")
             texts = [comment_text(c) for c in t["comments"]]
-            asked = [k for k, x in enumerate(texts) if OWNER_ASK.match(x)]
-            if asked and not any(NOTHING_NEEDED.search(x) for x in texts[asked[-1] + 1:]):
-                return record(i, w, "skip", "a live `Jarad:` ask holds it: only he or his answer clears it")
+            asked = any(OWNER_ASK.match(x) for x in texts)
+            if asked and not answered_owner_ask(repo, t):
+                return record(i, w, "skip", "a live `Jarad:` ask holds it: attributed answer and PM disposition required")
             raw = (w.get("text") or "").strip()
             body = tagged(raw if re.match(r"(decided|approved)\b", raw, re.I) else f"Decided: {raw}")
             ok, msg = px_write(at(ref), "comment", ref, "-m", body)

@@ -1127,8 +1127,6 @@ def test_apply_unhold_answers_a_parked_question_and_clears_only_needs_input(tmp_
     assert r.writes() == [
         ["comment", "EARS-2", "-m", "[pm] Decided: teal, the icon colour"],
         ["label", "remove", "EARS-2", "lifecycle:needs-input"],
-        ["comment", "EARS-4", "-m", "[pm] Decided: 4.99"],
-        ["label", "remove", "EARS-4", "lifecycle:needs-input"],
     ]
     for needle in ("live `Jarad:` ask", "no lifecycle:needs-input hold", "already Done"):
         assert needle in out.stdout

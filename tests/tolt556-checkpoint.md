@@ -1,63 +1,24 @@
-# TOLT-556 checkpoint — incomplete, do not land as a fix
+# TOLT-556 candidate checkpoint — independent review required
 
-Base: hermes-agent-template `b077d56565be2eefaf9ccd4cfaa34d5a11e1e48b`.
-Worktree branch: `fix/tolt-556-answered-approval`. No Plane writes or deployed-script changes.
+Base: `b077d56565be2eefaf9ccd4cfaa34d5a11e1e48b`; branch `fix/tolt-556-answered-approval`. This is a source candidate, not a deployment.
 
-## Measured reproduction
+## Evidence and reproduction
 
-Run `uv run --with pytest python -m pytest -q tests/test_tolt556_approval_repro.py`.
-At base this exits 1: one test fails, one passes. The failing test shows an arbitrary
-agent comment saying `no owner approval needed; agent-owned` causes the existing
-`unhold` branch to post a comment and remove `lifecycle:needs-input` despite no
-owner answer. The passing test shows that the supplied TOLT-541 chronological
-request/answer/disposition, with the hold simulated, already passes the old regex:
-the PM text contains `agent-owned`. This is not a positive reproduction of a
-refusal on those specific comments. Fixtures shorten the request but preserve its
-canonical `[px-agent:...] Jarad:` shape and carry the actual disposition text.
-The tests use the existing PATH-local fake px and do not touch Plane.
+TOLT runtime receipt `agents/hermes/pm/runtime/launch-receipts/20261220T024853Z.json` records an `unhold` skip after a PM comment. The driver may have held a stale board snapshot within that apply; do not assume it observed the first write. The baseline regex also misses `no further approval`. The scoped positive variant and arbitrary-agent-retraction regressions on base: `uv run --with pytest python -m pytest -q tests/test_tolt556_approval_repro.py` exited 1 with 9 failed, 4 passed (the then-current 13-test version).
 
-`uv run --with pytest python -m pytest -q tests/test_launch_pass.py::test_apply_unhold_answers_a_parked_question_and_clears_only_needs_input`
-exits 0 (one passed). Its `EARS-4` fixture currently accepts an unattributed
-`[pm]` retraction with no owner answer; it needs revision in any real fix.
+An earlier test of the first exact PM disposition passed on base because `agent-owned` accidentally matched the broad retraction rule. It did not validate attribution or prove the real receipt's precise causal sequence.
 
-## Attribution blocker
+## Candidate and verification
 
-Pilot `src/commands/show.js` emits `actor_kind: agent` when a leading agent stamp
-is present, but `actor_kind: null` only means that stamp was not found: it is not
-human authentication. `tools/owner-desk/classify.mjs` explicitly warns all Plane
-writes historically used the owner's account and author identity alone is not
-proof. Therefore a matching operator actor UUID, display name, untagged comment,
-or ordinary approval phrase cannot by itself prove an attributable owner grant.
-The task explicitly prohibits inventing relaxed attribution. The owner answer in
-TOLT-541 was supplied to us as an owner answer but the observed Plane read does
-not encode sufficient general-case authorship provenance to establish that fact.
+The canonical launch pass uses Flume's active adopted native PM identity and board/scope receipt, a chronological operationally attributable explicit owner answer, and an attributable scoped PM disposition. This follows Flume's PM role's operational untagged/own-words/date policy, not authenticated-human proof. Unknown identity, human hold, ambiguous multiple asks, later restrictions and mixed answers hold closed. Only the needs-input label is removed; separate blocked/release restrictions persist. The legacy GET/PATCH path is not atomic and the guarded board-only path remains refusal-only.
 
-A read-only `flume comment verify-plane TOLT-541 --comment tolt-pm:abffdb4d-ec53-4f38-9894-24e658ed8d3d --json`
-exits 1 overall because it requires two distinct employees, but identifies this
-particular PM disposition as `native-verified` against the adopted Tolt PM actor.
-Flume's employee-access contract requires native IDs, not tags or names. It does
-not authenticate the operator's untagged historical message. Which existing
-trusted owner provenance/attestation contract can safely distinguish a human
-answer from an untagged agent write remains unresolved. Do not turn the provided
-example identity into a broad inference.
+```
+uv run --with pytest python -m pytest -q tests/test_tolt556_approval_repro.py tests/test_launch_pass.py::test_apply_unhold_answers_a_parked_question_and_clears_only_needs_input tests/test_launch_dashboard.py::test_an_agent_requirement_records_a_held_ticket_as_agent_work_without_relabelling
+# exit 0: 23 passed
+```
 
-## Current live state and separate boundaries
+A read-only actual TOLT-541 comment probe with the real Flume resolver returned `identity_resolved True`, `answered_owner_ask True`; a fake board using those comments simulated only the comment and needs-input removal. A fake dashboard render verified the waiting gap disappears after simulated label removal while setup remains open. No Plane writes, deployment, publication, or TOLT-541 work occurred. The live ticket was already unheld and being worked; setup and provider verification remain separate.
 
-A read-only `px --workspace 33god --board eb302959-0eac-48da-8fd5-ae1666bd500f show TOLT-541 --json`
-returns In Progress, `agent:working`, no `lifecycle:needs-input`; the triage
-requires the actual three setup steps and real-provider verification. Separate
-deployment, store-upload and publication restrictions remain. This checkpoint
-has not executed, removed, approved, or changed any of that work. The dashboard
-reports waiting from labels; it cannot prove a stale hold resolved from text
-alone. The ordinary `unhold` path is legacy GET/PATCH, not the guarded
-`--board-only` protocol, which explicitly refuses its mutations; neither
-concurrency safety nor a live gap-removal proof was established here.
+## Review limits
 
-## Next action
-
-Identify or provide the authoritative owner-answer provenance and corresponding
-PM disposition contract, then implement and independently review a fail-closed
-repair, update obsolete fixtures, and run targeted regressions including human
-holds, newer asks/revocations, scoped dispositions, and unrelated restrictions.
-Only after candidate acceptance use the supported narrow scripts-only propagation;
-no broad backfill or publication is authorized in this wave.
+Scope and restriction text matching is heuristic: it can falsely reject valid statements or fail to recognize an unstated restriction or a misleading disposition. Request adversarial independent review of ambiguous scopes, later restrictions and partial dispositions before landing. The code cannot prove another unstated reason for the shared needs-input label does not exist. A simulated result is not a deployed or provider-verification proof. No main landing or script propagation was performed; narrow scripts-only propagation is a separate follow-up after independent review.
