@@ -1856,11 +1856,8 @@ def apply(repo: Path, plan_arg: str | None, board_only: bool = False) -> int:
         print("PLAN REFUSED: recovery requires --apply PLAN --board-only; " + "pilot_guarded_mutation_unavailable: recovery disabled; no ordinary fallback")
         return 4
     ident = (proj.get("ticket_provider") or {}).get("identifier") or ""
-    owner = os.environ.get("HERMES_BOARD_LEASE_OWNER") or f"hermes:{agent_id(repo)}:launch-pass"
-    lock = RT / "wip-driver.lock"
-    if writes and not take_lease(lock, owner):
-        print(f"LEASE HELD by someone else: nothing written ({len(writes)} planned). Plan kept at {plan_path}; run --apply again later.")
-        return 3
+    owner = lease_owner(repo)
+    inherited = bool(os.environ.get("HERMES_BOARD_LEASE_OWNER"))
     cap = write_cap(decl["mode"])
     max_creates = MAX_CREATES_POLISH if polish else MAX_CREATES
     metrics = load_metrics(decl) if polish else None
@@ -1888,9 +1885,12 @@ def apply(repo: Path, plan_arg: str | None, board_only: bool = False) -> int:
         except Exception:
             return None
 
+    class LeaseLost(RuntimeError):
+        pass
+
     def write(directory: Path, *args: str) -> tuple[bool, str]:
         if not renew_lease(lock, owner):
-            raise RuntimeError("lease lost/expired before constituent mutation")
+            raise LeaseLost("lease lost/expired before constituent mutation")
         return px_write(directory, *args)
 
     def tagged(text: str) -> str:
@@ -2072,26 +2072,33 @@ def apply(repo: Path, plan_arg: str | None, board_only: bool = False) -> int:
 
     acquired = False
     archive_failed = False
+    lease_lost = False
     try:
         if writes:
             lock.parent.mkdir(parents=True, exist_ok=True)
-            if os.environ.get("HERMES_BOARD_LEASE_OWNER"):
-                if not lease("held", lock, owner):
+            if inherited:
+                if not renew_lease(lock, owner):
                     print("LEASE HELD: inherited exact owner has no fresh lease; nothing written")
                     return 3
             elif not take_lease(lock, owner):
                 print("LEASE HELD: nothing written; plan kept")
                 return 3
-            acquired = True
+            else:
+                acquired = True
         archive_plan(plan_path, plan_bytes, plan_stat)
         for i, w in enumerate(writes, 1):
             # Legacy mode remains non-atomic; refresh before every constituent subprocess too.
             if not renew_lease(lock, owner):
                 entries.append({"op": "lease", "status": "error",
                                 "detail": f"lease lost before write {i}: stopped, {len(writes) - i + 1} write(s) not applied"})
+                lease_lost = True
                 break
             try:
                 one(i, w)
+            except LeaseLost as e:
+                record(i, w if isinstance(w, dict) else {}, "error", str(e))
+                lease_lost = True
+                break
             except Exception as e:
                 record(i, w if isinstance(w, dict) else {}, "error", f"{type(e).__name__}: {e}"[:240])
     except Exception as e:
@@ -2100,8 +2107,9 @@ def apply(repo: Path, plan_arg: str | None, board_only: bool = False) -> int:
     finally:
         if acquired:
             lease("release", lock, owner)
-    if archive_failed:
-        write_receipt(repo, owner, plan, entries, board_only=False, outcome="refused")
+    if archive_failed or lease_lost:
+        write_receipt(repo, owner, plan, entries, board_only=False,
+                      outcome="partial" if lease_lost and any(e["status"] == "ok" for e in entries) else "refused")
         return 1
 
     roadmap = plan.get("roadmap")
