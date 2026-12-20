@@ -1,4 +1,10 @@
-# TOLT-556 candidate checkpoint — independent re-review required
+# TOLT-556 checkpoint — independent bounded review passed
+
+## Final review and landing check
+
+Independent SPEC/QUALITY bounded re-review passed exact source candidate `3ed4b60be006db6afe6005bec9e89603470ea94b`; no unresolved blocker within that scope. Reviewer ran the targeted command below with bytecode and pytest cache disabled: exit 0, 45 passed in 17.02s. The reviewer also ran a three-case scope probe (exit 0) and a private entrypoint fixture using the live historical TOLT-541 thread (exit 0); with the later separate access request present, the fixture held without writes. The live ticket read was read-only. This is not proof of live identity resolution or provider setup. Restriction parsing remains heuristic.
+
+Landing worker reran that targeted command with bytecode and pytest cache disabled after `git pull --no-rebase origin main`: exit 0, 45 passed in 17.28s. `git diff --check b077d565..3ed4b60` exited 0. Review applies to the exact candidate, not subsequent substantive edits.
 
 ## Re-review of f11e5b2 and bounded follow-up
 
