@@ -109,6 +109,7 @@ import json
 import os
 import re
 import stat
+import shutil
 import subprocess
 import sys
 import time
@@ -164,7 +165,7 @@ OWNER_BLOCKING = ("urgent", "high")
 OWNER_ASK = re.compile(r"^(?:\[[^\]]+\]\s*)*jarad:\s*", re.I)
 OWNER_ANSWER = re.compile(r"^(?:yes|yes,?\s+(?:agents?\s+do\s+all(?:\s+three)?|please\s+proceed)|you have my permission|i (?:approve|authorize|authorise))(?:[.!])?\s*$", re.I)
 ANSWER_DISPOSITION = re.compile(r"\b(?:your|jarad(?:'s|’s)|the owner(?:'s|’s))\s+(?:permission|reply|answer|approval)\s+(?:answers?|grants?|authori[sz]es?|approves?)\b", re.I)
-RESTRICTION = re.compile(r"\b(?:withdraw|revoke|rescind|cancel(?:led)?|do not|don't|not authori[sz]ed|no permission|hold|stop|wait|pending|needs? (?:owner |jarad(?:'s)? )?(?:approval|input))\b", re.I)
+RESTRICTION = re.compile(r"\b(?:withdraw|revoke|rescind|cancel(?:led)?|do not|don't|cannot|can't|not authori[sz]ed|no permission|hold|stop|wait|pending|needs? (?:owner |jarad(?:'s)? )?(?:approval|input))\b", re.I)
 REMAINING_INPUT = re.compile(r"\b(?:you|jarad|owner)\s+(?:must|still (?:need|needs)|need(?:s)? to|should)\s+(?:approve|authori[sz]e|decide|confirm|reply)|\b(?:approval|permission|input|decision)\s+(?:is\s+)?(?:still\s+)?(?:needed|required|pending)\b", re.I)
 # board-taxonomy: a colon label is a closed, declared axis. A create may carry bare words and the fleet's
 # open facet axes only; lifecycle:/agent: are automation's, repo: is px's, epic: would mint an epic.
@@ -473,9 +474,56 @@ def pm_plane_actor(repo: Path, ticket: dict) -> str:
         return ""
 
 
+def owner_plane_actor(repo: Path) -> str:
+    """Ask Pilot's shared-owner credential contract for the provider's native user."""
+    try:
+        launcher = Path(shutil.which("px") or "").read_text()
+        match = re.search(r"(/[^\s\"']*/pilot/bin/pilot\.js)", launcher)
+        if not match:
+            return ""
+        role_provider = parse_yaml(_read(ROLE_DIR / "role.yaml"))["ticket_provider"]
+        provider = project(repo).get("ticket_provider") or {}
+        identity = subprocess.run(["flume", "identity", "show", agent_id(repo), "--json"], cwd=str(repo), capture_output=True, text=True, timeout=15)
+        binding = json.loads(identity.stdout)["identity"]["bindings"]["plane"]
+        instance = binding["instance"].rstrip("/")
+        suffix = "/" + role_provider["workspace"]
+        if identity.returncode or not instance.endswith(suffix) or not provider.get("board_id"):
+            return ""
+        base = instance[:-len(suffix)]
+        pilot = Path(match.group(1)).parent.parent
+        script = """import {loadReadConfig, DEFAULT_SHARED_KEY_REF} from %s;
+import {Plane} from %s;
+const cfg = loadReadConfig();
+if (cfg.base !== %s || cfg.workspace !== %s || cfg.board !== %s) process.exit(2);
+const me = await new Plane({...cfg, keyRef: DEFAULT_SHARED_KEY_REF, execution: null}).me();
+console.log(JSON.stringify({id: me.id, workspace: cfg.workspace, board: cfg.board}));""" % (
+            json.dumps((pilot / "src/config.js").as_uri()), json.dumps((pilot / "src/plane.js").as_uri()),
+            json.dumps(base), json.dumps(role_provider["workspace"]), json.dumps(provider["board_id"]))
+        p = subprocess.run(["node", "--input-type=module", "-e", script], cwd=str(repo), capture_output=True, text=True, timeout=20)
+        result = json.loads(p.stdout)
+        if p.returncode or result.get("workspace") != role_provider["workspace"] or result.get("board") != provider.get("board_id"):
+            return ""
+        return result.get("id") or ""
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return ""
+
+
 def approval_terms(text: str) -> set[str]:
     ignored = {"jarad", "please", "three", "these", "those", "reply", "yes", "agents", "agent", "permission", "approval", "request", "requests", "answers", "grants", "your", "have", "the", "for", "and", "all", "are", "you", "with", "real", "steps", "step", "asked", "this", "that", "requested"}
     return {word for word in re.findall(r"[a-z]{3,}", text.lower()) if word not in ignored}
+
+
+def requested_items(text: str) -> set[str]:
+    """Extract the leading noun from explicitly enumerated approval items; refuse ambiguity."""
+    text = OWNER_ASK.sub("", text)
+    numbered = re.findall(r"(?:^|\s)(\d+)\.\s*([A-Za-z][A-Za-z-]*)(?:\s+[A-Za-z-]+){0,2}\s*:", text)
+    if numbered:
+        return {x.lower() for _, x in numbered}
+    if ":" not in text:
+        return set()
+    listed = text.split(":", 1)[1].split(".", 1)[0]
+    parts = re.split(r"\s*,\s*|\s+and\s+", listed, flags=re.I)
+    return {m.group(1).lower() for p in parts if (m := re.match(r"\s*([A-Za-z][A-Za-z-]*)", p))}
 
 
 def blocking_restriction(text: str, scope_terms: set[str]) -> bool:
@@ -501,13 +549,23 @@ def answered_owner_ask(repo: Path, ticket: dict) -> bool:
     """
     cs = ticket["comments"]
     asks = [i for i, c in enumerate(cs) if OWNER_ASK.match(comment_text(c))]
-    if len(asks) != 1:
+    if not asks:
         return False
     actor = pm_plane_actor(repo, ticket)
-    if not actor:
+    owner = owner_plane_actor(repo)
+    if not actor or not owner or actor == owner:
         return False
-    ask_i = asks[0]
-    for i in range(ask_i + 1, len(cs)):
+    # Every prior ask must itself have a verified, complete disposition. An
+    # unresolved earlier question is not erased merely by asking another one.
+    for position, ask_i in enumerate(asks):
+        end = asks[position + 1] if position + 1 < len(asks) else len(cs)
+        if not answered_ask_segment(ticket, cs, ask_i, end, actor, owner):
+            return False
+    return True
+
+
+def answered_ask_segment(ticket: dict, cs: list, ask_i: int, end: int, actor: str, owner: str) -> bool:
+    for i in range(ask_i + 1, end):
         answer = cs[i]
         text = comment_text(answer)
         try:
@@ -516,10 +574,10 @@ def answered_owner_ask(repo: Path, ticket: dict) -> bool:
         except (KeyError, TypeError, ValueError):
             continue
         if (when.tzinfo is None or when < datetime(2026, 11, 29, tzinfo=timezone.utc) or not after_ask
-                or not answer.get("actor_id") or answer.get("actor_id") == actor or "actor_kind" not in answer
+                or answer.get("actor_id") != owner or "actor_kind" not in answer
                 or answer.get("actor_kind") is not None or AGENT_COMMENT.match(text) or not OWNER_ANSWER.fullmatch(text)):
             continue
-        for j in range(i + 1, len(cs)):
+        for j in range(i + 1, end):
             disposition = cs[j]
             dt = comment_text(disposition)
             try:
@@ -532,13 +590,22 @@ def answered_owner_ask(repo: Path, ticket: dict) -> bool:
             remaining = re.sub(r"\bno\s+(?:further\s+)?(?:owner\s+)?(?:approval|permission|input|decision)\s+(?:is\s+)?(?:needed|required)\b", "", dt, flags=re.I)
             ask_text = comment_text(cs[ask_i])
             scope_terms = approval_terms(ask_text)
-            multiple = re.search(r"\b(?:two|three|four|five|\d+)\s+(?:setup\s+)?(?:steps|requests|items)\b", ask_text, re.I)
-            covers_all = not multiple or bool(re.search(r"\ball\b|\b(?:two|three|four|five|\d+)\s+requested\b", dt, re.I))
+            multiple = re.search(r"\b(two|three|four|five|\d+)\s+(?:setup\s+)?(?:steps|requests|items)\b", ask_text, re.I)
+            count = {"two": 2, "three": 3, "four": 4, "five": 5}.get(multiple.group(1).lower(), 0) if multiple else 0
+            if multiple and multiple.group(1).isdigit():
+                count = int(multiple.group(1))
+            items = requested_items(ask_text) if multiple else set()
+            disposition_scope = dt[matching.end():].split(".", 1)[0] if matching else ""
+            covers_all = (not multiple or (len(items) == count and items <= set(re.findall(r"[a-z]+", disposition_scope.lower()))))
+            description = re.sub(r"\bso they wait for Jarad\b", "", ticket.get("description", ""), flags=re.I)
             if (ordered and disposition.get("actor_id") == actor and matching and covers_all
+                    and not re.search(r"\b(?:only|except|excluding|other than)\b", disposition_scope, re.I)
                     and not REMAINING_INPUT.search(remaining)
+                    and not blocking_restriction(description, scope_terms)
                     and not blocking_restriction(remaining, scope_terms)
-                    and len(scope_terms & approval_terms(dt[matching.end():].split(".", 1)[0])) >= 2
+                    and len(scope_terms & approval_terms(disposition_scope)) >= (1 if not multiple else 2)
                     and not RESTRICTION.search(dt.split(".", 1)[0])
+                    and not any(blocking_restriction(comment_text(c), scope_terms) for c in cs[:ask_i] if not OWNER_ASK.match(comment_text(c)))
                     and not any(blocking_restriction(comment_text(c), scope_terms) for c in cs[ask_i + 1:i])
                     and not any(blocking_restriction(comment_text(c), scope_terms) for c in cs[i + 1:j])
                     and not any(blocking_restriction(comment_text(c), scope_terms) for c in cs[j + 1:])):
@@ -556,6 +623,8 @@ def fetch_ticket(repo: Path, ref: str) -> dict:
             if attempt == 3:
                 raise
             time.sleep(1 + 2 * attempt)
+    if t is None:
+        raise ValueError("ticket unreadable")
     cs = sorted(t.get("comments") or [], key=lambda c: c.get("created_at", ""))
     mine = [c["created_at"] for c in cs if is_mine(c)]
     labels = t.get("label_names") or []
@@ -576,6 +645,7 @@ def fetch_ticket(repo: Path, ref: str) -> dict:
         "project": t.get("project"),
         "seq": int(ref.rsplit("-", 1)[1]),
         "name": t.get("name") or "",
+        "description": t.get("description_text") or t.get("description_html") or "",
         "lane": t.get("state_name") or "?",
         "group": t.get("state_group") or "",
         "pri": pri,
@@ -1928,11 +1998,10 @@ def apply(repo: Path, plan_arg: str | None, board_only: bool = False) -> int:
                 return record(i, w, "skip", "a live `Jarad:` ask holds it: attributed answer and PM disposition required")
             raw = (w.get("text") or "").strip()
             body = tagged(raw if re.match(r"(decided|approved)\b", raw, re.I) else f"Decided: {raw}")
-            ok, msg = px_write(at(ref), "comment", ref, "-m", body)
+            ok, msg = write(at(ref), "comment", ref, "-m", body)
             if not ok:
                 return record(i, w, "error", msg)
-            ok, msg = px_write(at(ref), "label", "remove", ref, "lifecycle:needs-input")
-            tickets.pop(ref, None)
+            ok, msg = write(at(ref), "label", "remove", ref, "lifecycle:needs-input")
             return record(i, w, "ok" if ok else "error", msg)
         if op == "link":
             other = w.get("other") or ""

@@ -22,6 +22,11 @@ def setup(tmp_path, monkeypatch, comments, labels=("lifecycle:needs-input",)):
     t.update(project="board-fixture")
     r = Repo(tmp_path, monkeypatch, tickets=[t], project={"ticket_provider": {"identifier": "EARS", "board_id": "board-fixture", "workspace": "fixture"}})
     (r.role / "role.yaml").write_text('agent_id: "demo-pm"\nboard_scope: ["repo:fixture"]\nticket_provider:\n  board_id: "board-fixture"\n  workspace: "fixture"\n')
+    with (r.state.parent / "bin" / "px").open("a") as px:
+        px.write("\n# launcher /fixture/pilot/bin/pilot.js\n")
+    node = r.state.parent / "bin" / "node"
+    node.write_text(f'#!{sys.executable}\nimport json\nprint(json.dumps({{"id": "owner", "workspace": "fixture", "board": "board-fixture"}}))\n')
+    node.chmod(0o755)
     identity = {"ok": True, "employee": "demo-pm", "identity": {"status": "active", "bindings": {"plane": {"principal": "pm-native", "native_actor_id": "pm-native", "attribution_mode": "native", "instance": "https://plane.example/fixture"}}}, "credentials": {"plane": {"verified": True, "evidence": "provider", "boards": ["EARS"]}}}
     f = r.state.parent / "bin" / "flume"
     f.write_text(f'#!{sys.executable}\nimport json\nprint(json.dumps({identity!r}))\n')
@@ -80,6 +85,52 @@ def test_recorded_thread_with_later_pm_record(tmp_path, monkeypatch):
     r = setup(tmp_path, monkeypatch, cs)
     assert r.run("--apply").returncode == 0
     assert [w for w in r.writes() if w[0] == "label"] == [["label", "remove", "EARS-2", "lifecycle:needs-input"]]
+
+
+@pytest.mark.parametrize("disposition", [DISPOSITION, LATER_DISPOSITION])
+def test_numbered_owner_request_and_receipt(tmp_path, monkeypatch, disposition):
+    cs = comments(disposition)
+    cs[0]["text"] = "[px-agent:run] [worker] Jarad: three setup steps: 1. Apple Developer: configure app. 2. Google Cloud: configure OAuth. 3. Discovery server: configure pepper. Reply yes."
+    r = setup(tmp_path, monkeypatch, cs)
+    assert r.run("--apply").returncode == 0
+    receipt = json.loads(next((r.role / "runtime" / "launch-receipts").glob("*.json")).read_text())
+    assert receipt["results"][0]["status"] == "ok"
+    assert [w for w in r.writes() if w[0] == "label"] == [["label", "remove", "EARS-2", "lifecycle:needs-input"]]
+
+
+def test_owner_resolver_unavailable_holds(tmp_path, monkeypatch):
+    r = setup(tmp_path, monkeypatch, comments())
+    (r.state.parent / "bin" / "node").unlink()
+    assert r.run("--apply").returncode == 0
+    assert r.writes() == []
+
+
+@pytest.mark.parametrize("case", ["partial_all", "other_actor", "description_hold", "later_restriction", "later_cannot_authorize", "earlier_restriction", "incomplete_prior_ask", "two_answered", "baseline_unhold"])
+def test_independent_review_entrypoint(tmp_path, monkeypatch, case):
+    cs = comments()
+    if case == "partial_all": cs[2]["text"] = "[pm] Your permission answers all three setup requests: Apple and Google setup only."
+    if case == "other_actor": cs[1]["actor_id"] = "unrelated-native-user"
+    if case == "later_restriction": cs.append(entry("Please keep discovery configuration on hold.", 4, "owner"))
+    if case == "later_cannot_authorize": cs.append(entry("Actually, I cannot authorize Google OAuth until security review.", 4, "owner"))
+    if case == "earlier_restriction": cs.insert(0, entry("Do not proceed with Google OAuth until security review.", 0, "owner"))
+    if case == "incomplete_prior_ask": cs.insert(0, entry("[agent] Jarad: approve Apple setup?", 0, "agent", "agent"))
+    if case == "baseline_unhold": cs = [entry("[worker] Which colour?", 1, "agent", "agent")]
+    if case == "two_answered": cs = [entry("[agent] Jarad: approve Apple setup?", 1, "agent", "agent"), entry(ANSWER, 2, "owner"), entry("[pm] Your permission approves the Apple setup.", 3, "pm-native"), entry(ASK, 4, "agent", "agent"), entry(ANSWER, 5, "owner"), entry(DISPOSITION, 6, "pm-native")]
+    r = setup(tmp_path, monkeypatch, cs)
+    if case == "description_hold":
+        path = r.state / "board.json"
+        board = json.loads(path.read_text())
+        board["tickets"][0]["description_text"] = "Owner hold: do not proceed with Google OAuth until I approve the security review."
+        path.write_text(json.dumps(board))
+    result = r.run("--apply")
+    assert result.returncode == 0
+    receipt = json.loads(next((r.role / "runtime" / "launch-receipts").glob("*.json")).read_text())
+    if case in ("two_answered", "baseline_unhold"):
+        assert [w for w in r.writes() if w[0] == "label"] == [["label", "remove", "EARS-2", "lifecycle:needs-input"]]
+        assert receipt["results"][0]["status"] == "ok", receipt
+    else:
+        assert r.writes() == []
+        assert receipt["results"][0]["status"] == "skip"
 
 
 @pytest.mark.parametrize("case", ["agent_retraction", "no_answer", "agent_answer", "tagged_answer", "old_answer", "name_only_pm", "unrelated_disposition", "new_ask", "revoked", "human", "remaining_input", "mixed_answer", "wrong_scope", "wrong_board", "partial_disposition", "hold_in_disposition"])

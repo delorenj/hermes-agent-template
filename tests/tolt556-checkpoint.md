@@ -1,24 +1,37 @@
-# TOLT-556 candidate checkpoint — independent review required
+# TOLT-556 candidate checkpoint — re-review required
 
-Base: `b077d56565be2eefaf9ccd4cfaa34d5a11e1e48b`; branch `fix/tolt-556-answered-approval`. This is a source candidate, not a deployment.
+Base `b077d56565be2eefaf9ccd4cfaa34d5a11e1e48b`; branch `fix/tolt-556-answered-approval`. Independent review **failed** candidate `6a89d80379c01f92bc67f025bbd6561225e3492c`. This subsequent commit is an unreviewed repair candidate, not a deployment.
 
-## Evidence and reproduction
+## Red and green evidence
 
-TOLT runtime receipt `agents/hermes/pm/runtime/launch-receipts/20261220T024853Z.json` records an `unhold` skip after a PM comment. The driver may have held a stale board snapshot within that apply; do not assume it observed the first write. The baseline regex also misses `no further approval`. The scoped positive variant and arbitrary-agent-retraction regressions on base: `uv run --with pytest python -m pytest -q tests/test_tolt556_approval_repro.py` exited 1 with 9 failed, 4 passed (the then-current 13-test version).
+The reviewer's real-entrypoint probe is `/home/delorenj/.hermes/profiles/tolt-pm/cache/scratch/tolt556_review_probe.py`. Its cases were converted into assertions in `tests/test_tolt556_approval_repro.py`. Before this repair:
 
-An earlier test of the first exact PM disposition passed on base because `agent-owned` accidentally matched the broad retraction rule. It did not validate attribution or prove the real receipt's precise causal sequence.
+```
+uv run --with pytest python -m pytest -q tests/test_tolt556_approval_repro.py::test_independent_review_entrypoint
+# exit 1: 6 failed, 1 passed
+```
 
-## Candidate and verification
+Failures: another native actor's answer accepted, a partial `only` disposition accepted, description restriction ignored, later `cannot authorize` ignored, an already answered earlier ask blocked the later ask, and ordinary no-ask unhold produced an error receipt after writes. The positive answered-ask path shared the same NameError. The explicit later `on hold` case already passed before this repair.
 
-The canonical launch pass uses Flume's active adopted native PM identity and board/scope receipt, a chronological operationally attributable explicit owner answer, and an attributable scoped PM disposition. This follows Flume's PM role's operational untagged/own-words/date policy, not authenticated-human proof. Unknown identity, human hold, ambiguous multiple asks, later restrictions and mixed answers hold closed. Only the needs-input label is removed; separate blocked/release restrictions persist. The legacy GET/PATCH path is not atomic and the guarded board-only path remains refusal-only.
+After the repair:
 
 ```
 uv run --with pytest python -m pytest -q tests/test_tolt556_approval_repro.py tests/test_launch_pass.py::test_apply_unhold_answers_a_parked_question_and_clears_only_needs_input tests/test_launch_dashboard.py::test_an_agent_requirement_records_a_held_ticket_as_agent_work_without_relabelling
-# exit 0: 23 passed
+# exit 0: 35 passed
 ```
 
-A read-only actual TOLT-541 comment probe with the real Flume resolver returned `identity_resolved True`, `answered_owner_ask True`; a fake board using those comments simulated only the comment and needs-input removal. A fake dashboard render verified the waiting gap disappears after simulated label removal while setup remains open. No Plane writes, deployment, publication, or TOLT-541 work occurred. The live ticket was already unheld and being worked; setup and provider verification remain separate.
+Positive numbered-ask and no-ask tests assert the real driver's receipt row is `ok`, not merely exit zero or issued writes. Other cases test unrelated actor, partial disposition, missing resolver, conflicting descriptions and comments, earlier unresolved asks and restrictions, human hold and separate release constraints.
 
-## Review limits
+## Implementation and boundaries
 
-Scope and restriction text matching is heuristic: it can falsely reject valid statements or fail to recognize an unstated restriction or a misleading disposition. Request adversarial independent review of ambiguous scopes, later restrictions and partial dispositions before landing. The code cannot prove another unstated reason for the shared needs-input label does not exist. A simulated result is not a deployed or provider-verification proof. No main landing or script propagation was performed; narrow scripts-only propagation is a separate follow-up after independent review.
+For the owner actor the candidate asks Pilot's existing shared-owner credential contract and Plane `users/me` via Pilot's installed modules, with base/workspace/board cross-checked against Flume's PM binding and the project. No identity UUID or display name is hardcoded. Missing or unsupported Pilot launcher/module/identity resolution fails closed. Flume resolves the PM actor separately. The operational attribution is not a cryptographic human-authorship guarantee.
+
+The driver checks each ordered ask/answer/PM-disposition segment; an unresolved previous ask stays held. A numbered or explicitly enumerated multi-item ask requires every extracted item name in the disposition and rejects `only`, `except`, `excluding`, and `other than` in its approval sentence. Description and earlier/later restrictions are checked; the literal historical description wording `so they wait for Jarad` is treated as an answered approval wait, while other restriction wording remains blocking. The local NameError was removed; each mutation renews the lease via the established writer.
+
+A read-only real TOLT-541 probe including its current description and nine comments, using live owner and PM identity resolution, reported both identities resolved, item names Apple/Google/Discovery and `answered_owner_ask True`. No live label was added or removed. Earlier TOLT runtime receipt `agents/hermes/pm/runtime/launch-receipts/20261220T024853Z.json` recorded an unhold skip; its exact causal sequence is not established, and the older baseline accidentally accepted one exact disposition via `agent-owned`.
+
+## Re-review risks
+
+The item extraction and restriction detection remain bounded text heuristics, not a semantic authorization engine. They can fail closed on legitimate wording, or miss a contradiction written in an unrecognized way. Description restrictions lack timestamps: the narrow historical wait exemption cannot prove an unrelated unstated hold does not exist. The resolver uses Pilot internal modules and expects its generated launcher format; compatibility and owner-credential assumptions need independent review. Legacy GET/PATCH unhold is not provider-atomic, and board-only guarded mutation remains unavailable. Simulated receipt/dashboard results do not prove deployment or provider setup.
+
+No board write, deployed script propagation, main landing, TOLT-541 work, store upload, or site/publication action was performed. Separate release restrictions and setup/verification remain in force. Parent must obtain an independent re-review before deciding any landing or narrow scripts-only propagation.
