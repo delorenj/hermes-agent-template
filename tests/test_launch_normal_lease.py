@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from test_launch_pass import Repo, ticket
+from test_launch_pass import Repo, ticket, comment
 
 
 def fixture(tmp_path, monkeypatch):
@@ -107,3 +107,39 @@ def test_normal_apply_lease_loss_preserves_plan_and_stops(tmp_path, monkeypatch)
     assert p.exists() and r.writes() == []
     assert json.loads(lock.read_text())['owner'] == 'foreign'
     assert any('lease lost' in e['detail'].lower() for e in receipt(r)[0]['results'])
+    assert receipt(r)[0]['outcome'] == 'refused'
+
+
+def test_unhold_loss_after_comment_reports_partial_and_retains_checkpoint(tmp_path, monkeypatch):
+    r = Repo(tmp_path, monkeypatch, tickets=[ticket(2, 'Todo', labels=['lifecycle:needs-input'],
+        comments=[comment('[worker] which colour?', '2026-11-16T10:00:00+00:00')])])
+    shim = r.state.parent / 'bin' / 'px'
+    shim.write_text(shim.read_text().replace('else:\n    with open(state + "/writes.log", "a") as f:',
+        'else:\n    if args[0] == "comment":\n        lock = os.environ["TEST_LOCK"]\n        data = json.load(open(lock)); data["owner"] = "foreign"\n        open(lock, "w").write(json.dumps(data))\n    with open(state + "/writes.log", "a") as f:'))
+    p = r.plan({'writes': [{'op': 'unhold', 'ref': 'EARS-2', 'text': 'teal'}]})
+    out = r.run('--apply', TEST_LOCK=str(r.role / 'runtime' / 'wip-driver.lock'))
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert r.writes() == [['comment', 'EARS-2', '-m', '[pm] Decided: teal']]
+    assert p.exists()
+    checkpoints = list(p.parent.glob(f'{p.stem}.*.applied.json'))
+    assert len(checkpoints) == 1 and checkpoints[0].read_bytes() == p.read_bytes()
+    result = receipt(r)[0]
+    assert result['outcome'] == 'partial'
+    assert any(e['op'] == 'unhold' and 'lease lost' in e['detail'].lower() for e in result['results'])
+    assert result['constituent_writes'] == [{'i': 1, 'op': 'unhold', 'ref': 'EARS-2',
+                                             'command': 'comment', 'status': 'ok'}]
+
+
+def test_loss_after_unsuccessful_subprocess_reports_uncertain(tmp_path, monkeypatch):
+    r = fixture(tmp_path, monkeypatch)
+    shim = r.state.parent / 'bin' / 'px'
+    shim.write_text(shim.read_text().replace('else:\n    with open(state + "/writes.log", "a") as f:',
+        'else:\n    if args[0] == "comment":\n        lock = os.environ["TEST_LOCK"]\n        data = json.load(open(lock)); data["owner"] = "foreign"\n        open(lock, "w").write(json.dumps(data))\n        sys.exit(1)\n    with open(state + "/writes.log", "a") as f:'))
+    p = r.plan({'writes': [{'op': 'comment', 'ref': 'EARS-2', 'text': 'first'},
+                            {'op': 'comment', 'ref': 'EARS-2', 'text': 'second'}]})
+    out = r.run('--apply', TEST_LOCK=str(r.role / 'runtime' / 'wip-driver.lock'))
+    assert out.returncode == 1 and p.exists() and r.writes() == []
+    result = receipt(r)[0]
+    assert result['outcome'] == 'uncertain'
+    assert result['constituent_writes'] == [{'i': 1, 'op': 'comment', 'ref': 'EARS-2',
+                                             'command': 'comment', 'status': 'unknown'}]

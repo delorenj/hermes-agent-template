@@ -1885,13 +1885,22 @@ def apply(repo: Path, plan_arg: str | None, board_only: bool = False) -> int:
         except Exception:
             return None
 
+    constituent_writes: list[dict] = []
+    current_i = 0
+    current_write: dict = {}
+
     class LeaseLost(RuntimeError):
         pass
 
     def write(directory: Path, *args: str) -> tuple[bool, str]:
         if not renew_lease(lock, owner):
             raise LeaseLost("lease lost/expired before constituent mutation")
-        return px_write(directory, *args)
+        ok, msg = px_write(directory, *args)
+        command = " ".join(args[:2]) if args[0] in ("task", "label", "epic", "link") else args[0]
+        constituent_writes.append({"i": current_i, "op": current_write.get("op"),
+                                   "ref": current_write.get("ref", ""), "command": command,
+                                   "status": "ok" if ok else "unknown"})
+        return ok, msg
 
     def tagged(text: str) -> str:
         text = (text or "").strip()[:1500]
@@ -2093,6 +2102,7 @@ def apply(repo: Path, plan_arg: str | None, board_only: bool = False) -> int:
                                 "detail": f"lease lost before write {i}: stopped, {len(writes) - i + 1} write(s) not applied"})
                 lease_lost = True
                 break
+            current_i, current_write = i, w if isinstance(w, dict) else {}
             try:
                 one(i, w)
             except LeaseLost as e:
@@ -2108,8 +2118,11 @@ def apply(repo: Path, plan_arg: str | None, board_only: bool = False) -> int:
         if acquired:
             lease("release", lock, owner)
     if archive_failed or lease_lost:
-        write_receipt(repo, owner, plan, entries, board_only=False,
-                      outcome="partial" if lease_lost and any(e["status"] == "ok" for e in entries) else "refused")
+        statuses = {w["status"] for w in constituent_writes}
+        outcome = ("partial" if "ok" in statuses else "uncertain" if "unknown" in statuses else "refused")
+        write_receipt(repo, owner, plan, entries, board_only=False, outcome=outcome,
+                      constituent_writes=constituent_writes,
+                      atomicity="legacy GET/PATCH: not provider CAS; ok means subprocess exit only")
         return 1
 
     roadmap = plan.get("roadmap")
