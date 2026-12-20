@@ -165,7 +165,7 @@ OWNER_BLOCKING = ("urgent", "high")
 OWNER_ASK = re.compile(r"^(?:\[[^\]]+\]\s*)*jarad:\s*", re.I)
 OWNER_ANSWER = re.compile(r"^(?:yes|yes,?\s+(?:agents?\s+do\s+all(?:\s+three)?|please\s+proceed)|you have my permission|i (?:approve|authorize|authorise))(?:[.!])?\s*$", re.I)
 ANSWER_DISPOSITION = re.compile(r"\b(?:your|jarad(?:'s|’s)|the owner(?:'s|’s))\s+(?:permission|reply|answer|approval)\s+(?:answers?|grants?|authori[sz]es?|approves?)\b", re.I)
-RESTRICTION = re.compile(r"\b(?:withdraw|revoke|rescind|cancel(?:led)?|do not|don't|cannot|can't|not authori[sz]ed|no permission|hold|stop|wait|pending|needs? (?:owner |jarad(?:'s)? )?(?:approval|input))\b", re.I)
+RESTRICTION = re.compile(r"\b(?:withdraw(?:n|s|ing)?|withdrew|revok(?:e[ds]?|ing)|rescind(?:ed|s|ing)?|retract(?:ed|s|ing)?|cancel(?:led)?|do not|don't|does not|doesn't|did not|didn't|cannot|can't|no longer|not|never|haven't|hasn't|hadn't|unapproved|denied|reject(?:ed|s)?|no permission|hold|stop|wait|pending|needs? (?:owner |jarad(?:'s)? )?(?:approval|input))\b", re.I)
 REMAINING_INPUT = re.compile(r"\b(?:you|jarad|owner)\s+(?:must|still (?:need|needs)|need(?:s)? to|should)\s+(?:approve|authori[sz]e|decide|confirm|reply)|\b(?:approval|permission|input|decision)\s+(?:is\s+)?(?:still\s+)?(?:needed|required|pending)\b", re.I)
 # board-taxonomy: a colon label is a closed, declared axis. A create may carry bare words and the fleet's
 # open facet axes only; lifecycle:/agent: are automation's, repo: is px's, epic: would mint an epic.
@@ -439,7 +439,7 @@ def px_write(repo: Path, *args: str) -> tuple[bool, str]:
 
 def comment_text(c: dict) -> str:
     raw = c.get("text") or c.get("comment_html") or ""
-    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", raw))).strip()
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", raw))).strip().replace("’", "'")
 
 
 def is_mine(c: dict) -> bool:
@@ -534,7 +534,7 @@ def blocking_restriction(text: str, scope_terms: set[str]) -> bool:
         release = re.search(r"\b(?:deploy(?:ment)?|store.upload|publication|publish(?:ing)?)\b", sentence, re.I)
         separate = re.search(r"\b(?:separate|existing)\b", sentence, re.I)
         if (release and separate and not REMAINING_INPUT.search(sentence)
-                and not re.search(r"\b(?:withdraw|revoke|rescind)\b", sentence, re.I)
+                and not re.search(r"\b(?:withdraw\w*|withdrew|revok\w*|rescind\w*|retract\w*|not|never|no longer|haven't|hasn't|hadn't|denied|reject\w*)\b", sentence, re.I)
                 and not (approval_terms(sentence) & scope_terms)):
             continue
         return True

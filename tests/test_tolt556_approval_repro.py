@@ -87,6 +87,31 @@ def test_recorded_thread_with_later_pm_record(tmp_path, monkeypatch):
     assert [w for w in r.writes() if w[0] == "label"] == [["label", "remove", "EARS-2", "lifecycle:needs-input"]]
 
 
+@pytest.mark.parametrize("text,location", [
+    ("[pm] Your permission answers all three setup requests: Apple and Google approved, discovery is not approved.", "disposition"),
+    ("I no longer approve Google OAuth.", "later"),
+    ("I do not approve Google OAuth.", "later"),
+    ("I haven't approved Google OAuth.", "later"),
+    ("I haven’t approved Google OAuth.", "later"),
+    ("I never approved Google OAuth.", "later"),
+    ("I rescinded my permission for Google OAuth.", "later"),
+    ("Google OAuth approval is withdrawn.", "later"),
+    ("[pm] Your permission answers all three setup requests: Apple, Google and discovery, except discovery.", "disposition"),
+    ("[pm] Your permission answers all three setup requests: Apple, Google and discovery, but discovery hasn't been approved.", "disposition"),
+])
+def test_negated_approval_remains_held(tmp_path, monkeypatch, text, location):
+    cs = comments()
+    if location == "disposition":
+        cs[2]["text"] = text
+    else:
+        cs.append(entry(text, 4, "owner"))
+    r = setup(tmp_path, monkeypatch, cs)
+    assert r.run("--apply").returncode == 0
+    assert r.writes() == []
+    receipt = json.loads(next((r.role / "runtime" / "launch-receipts").glob("*.json")).read_text())
+    assert receipt["results"][0]["status"] == "skip"
+
+
 @pytest.mark.parametrize("disposition", [DISPOSITION, LATER_DISPOSITION])
 def test_numbered_owner_request_and_receipt(tmp_path, monkeypatch, disposition):
     cs = comments(disposition)

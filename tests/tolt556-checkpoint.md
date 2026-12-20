@@ -1,4 +1,26 @@
-# TOLT-556 candidate checkpoint — re-review required
+# TOLT-556 candidate checkpoint — independent re-review required
+
+## Re-review of f11e5b2 and bounded follow-up
+
+Independent re-review **failed** `f11e5b2679d20420bcff3a4060ca6a72f43ea872`: a PM disposition explicitly saying one item is not approved and a later owner statement `no longer approve` both improperly removed the simulated needs-input hold. The reviewer evidence is `/home/delorenj/.hermes/profiles/tolt-pm/cache/scratch/tolt556-rereview-f11e5b2.md` and `tolt556_rereview_scope_probe.py`.
+
+At that commit, the newly asserting CLI-entrypoint regression and existing numbered-positive receipt test produced **5 failed, 4 passed** (exit 1):
+
+```
+uv run --with pytest python -m pytest -q tests/test_tolt556_approval_repro.py::test_negated_approval_remains_held tests/test_tolt556_approval_repro.py::test_numbered_owner_request_and_receipt
+```
+
+The follow-up extends the existing restriction matcher to fail closed on negation and retraction language, including typographic apostrophes, while retaining the existing independent-release exception and positive receipt checks. On the candidate, the targeted command below exits 0 with **45 passed**, including no-write and skip-receipt assertions for the reviewer's two examples, `do not approve`, `haven't approved`, withdrawn approval, and a partial `except` disposition. Positive numbered disposition tests assert an `ok` receipt and only the needs-input removal.
+
+```
+uv run --with pytest python -m pytest -q tests/test_tolt556_approval_repro.py tests/test_launch_pass.py::test_apply_unhold_answers_a_parked_question_and_clears_only_needs_input tests/test_launch_dashboard.py::test_an_agent_requirement_records_a_held_ticket_as_agent_work_without_relabelling
+```
+
+A subsequent read-only live TOLT-541 check returned `answered_owner_ask False`: an additional PM comment since the earlier probe reports unresolved Apple/Google account access and separate deployment restrictions. This is not a live mutation or a claim that setup was completed. The negative returned by the broader matcher needs independent assessment alongside the live thread; do not treat the earlier positive probe as current.
+
+This is an unreviewed repair candidate. Heuristic parsing, source identity integration, provider atomicity and live authorization remain review limitations. No board write, main landing, deployed propagation, deployment or publication was performed.
+
+## Historical review of 6a89d80
 
 Base `b077d56565be2eefaf9ccd4cfaa34d5a11e1e48b`; branch `fix/tolt-556-answered-approval`. Independent review **failed** candidate `6a89d80379c01f92bc67f025bbd6561225e3492c`. This subsequent commit is an unreviewed repair candidate, not a deployment.
 
